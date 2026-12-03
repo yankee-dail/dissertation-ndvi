@@ -2,6 +2,9 @@
 Рецензія IJC (В. Антонів, 03.12.2026), пункти 3 і 4 - два експерименти БЕЗ нового навчання:
   A. conformal_unnormalized.py      - конформний базовий метод без σ (стала ширина) проти μ ± q·σ;
   B. uncrtaints_protocol_factors.py - UnCRtainTS: ціль × вхід × маска, розклад «0,0236 проти 0,0465».
+  C. офіційний test_reconstruct.py UnCRtainTS двічі: на обох ROI america (106 + 132, як у прогоні,
+     що дав 0,0236) і лише на тестовій ROI 132 - чи 0,0236 усереднено разом із навчальною ділянкою 106.
+     Потрібен ще s1_america_test (завантажувач SEN12MS-CR-TS читає S1 навіть для noSAR).
 Дані: лише s2_america_test (тест) і s2_asiaEast_test (калібрування); S1 не потрібен.
 Ваги наших моделей уже в гілці monograph-experiments; ваги UnCRtainTS noSAR_1 - з pCloud.
 
@@ -11,7 +14,7 @@
     2. Клітинка:  !curl -sfL -H "Authorization: token $GITHUB_TOKEN" -o ijc_review_experiments.py \
                     https://raw.githubusercontent.com/yankee-dail/dissertation-ndvi/monograph-experiments/colab/ijc_review_experiments.py \
                     && python ijc_review_experiments.py
-    Лише один експеримент:  python ijc_review_experiments.py A   (або B)
+    Лише один експеримент:  python ijc_review_experiments.py A   (або B, або C)
 
 Ідемпотентний: після кожного seed / кожної конфігурації - коміт і push у гілку ijc-review-experiments;
 повторний запуск після скидання сесії продовжує з того місця, де зупинився.
@@ -37,6 +40,8 @@ UNCRT_EXPERIMENT = "noSAR_1"
 PCLOUD_CODE = "kZsdbk0Z5Y2Y2UEm48XLwOvwSVlL8R2L3daV"
 OUT_A = "results/ijc_review/conformal_unnormalized"
 OUT_B = "results/ijc_review/uncrtaints_factors"
+OUT_C = "results/ijc_review/uncrtaints_official"
+S1_AMERICA_SHA = "416d3d94c6b0f8a7b5c729ed754aa5a52e4dc662ac64b779c57956d31b5cd91ceee6dc3dcde6d08531e949ab9bb25a810be807e14d0cc7a2675dcbc12abf7a12"
 
 
 def mask(text):
@@ -118,8 +123,42 @@ def setup_uncrtaints():
     run(f"ls -la {wdir}")
 
 
+def official_runs(raw, remote):
+    """C: офіційний test_reconstruct.py на двох наборах ROI; лог і дрібні файли результатів - у репо."""
+    if not os.path.isdir(f"{raw}/s1_america_test"):
+        run('curl --fail --silent --show-error -o s1_america_test.tar.gz '
+            '"ftp://m1659251:m1659251@dataserv.ub.tum.de/s1_america_test.tar.gz"', cwd=raw, retries=6)
+        run(f'echo "{S1_AMERICA_SHA}  s1_america_test.tar.gz" | shasum -a 512 -c -', cwd=raw)
+        run("tar -xzf s1_america_test.tar.gz && rm s1_america_test.tar.gz", cwd=raw)
+    sets = {"both_106_132": ["ROIs1158/106", "ROIs1970/132"], "only_132": ["ROIs1970/132"]}
+    for name, rois in sets.items():
+        out = f"{REPO}/{OUT_C}/{name}"
+        if os.path.exists(f"{out}/run.log"):
+            print(f"C, {name}: вже є - пропускаю", flush=True)
+            continue
+        merged = f"/content/merged_{name}"
+        for roi in rois:
+            seed_dir, r = roi.split("/")
+            dst = f"{merged}/{seed_dir}/{r}"
+            os.makedirs(dst, exist_ok=True)
+            for sensor, region in (("S2", "s2_america_test"), ("S1", "s1_america_test")):
+                src = f"{raw}/{region}/{seed_dir}/{r}/{sensor}"
+                if os.path.isdir(src) and not os.path.exists(f"{dst}/{sensor}"):
+                    os.symlink(src, f"{dst}/{sensor}")
+        run(f"find {merged} -maxdepth 3")
+        os.makedirs(out, exist_ok=True)
+        res_dir = f"/content/uncrt_res_{name}"
+        run(f"python test_reconstruct.py --experiment_name {UNCRT_EXPERIMENT} "
+            f"--root1 {merged} --root2 {merged} --root3 {merged} "
+            f"--input_t 3 --region all --export_every 1000000 --res_dir {res_dir} "
+            f"--weight_folder {UNCRT_WEIGHTS} 2>&1 | tee {out}/run.log", cwd=f"{UNCRT_DIR}/model", check=False)
+        run(f"find {res_dir} -type f \\( -name '*.json' -o -name '*.txt' -o -name '*.csv' -o -name '*.log' \\) "
+            f"-size -5M -exec cp --parents {{}} {out}/ \\;", check=False)
+        commit_push([OUT_C], f"IJC review: official UnCRtainTS test script, {name}", remote)
+
+
 def main():
-    which = set(sys.argv[1:]) or {"A", "B"}
+    which = set(sys.argv[1:]) or {"A", "B", "C"}
     token = (os.environ.get("GITHUB_TOKEN") or "").strip()
     if not token:
         sys.exit("GITHUB_TOKEN відсутній - встанови os.environ['GITHUB_TOKEN'] у клітинці ноутбука")
@@ -176,6 +215,10 @@ def main():
         for i in range(1, len(SEEDS) + 1):  # кожен виклик дораховує ще один seed (кеш у JSON)
             run(f"{base} --seeds {' '.join(map(str, SEEDS[:i]))}", cwd=REPO)
             commit_push([OUT_B], f"IJC review: UnCRtainTS protocol factors, seeds 0-{SEEDS[i - 1]}", remote)
+
+    if "C" in which:
+        setup_uncrtaints()
+        official_runs(raw, remote)
 
     print("Готово. Результати в гілці", BRANCH, "- зроби pull request або merge вручну.")
 
