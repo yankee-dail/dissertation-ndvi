@@ -25,27 +25,27 @@
       "target_in_input_frac": 0.0
     },
     "random_clean|first|unmasked": {
-      "rmse_mean": 0.06412948927652366,
-      "rmse_sd_over_seeds": 0.0013488505573636578,
-      "sam_mean": 10.88099191762783,
-      "target_in_input_frac": 0.15
+      "rmse_mean": 0.06417269080118448,
+      "rmse_sd_over_seeds": 0.0011721263704226963,
+      "sam_mean": 10.850741468182317,
+      "target_in_input_frac": 0.15185185185185185
     },
     "random_clean|first|masked": {
-      "rmse_mean": 0.05734633603446138,
-      "rmse_sd_over_seeds": 0.0009522283387811315,
-      "sam_mean": 10.801498402504329,
-      "target_in_input_frac": 0.15
+      "rmse_mean": 0.05706343536136068,
+      "rmse_sd_over_seeds": 0.001039335393935734,
+      "sam_mean": 10.778507380497354,
+      "target_in_input_frac": 0.15185185185185185
     },
     "random_clean|nearest|unmasked": {
-      "rmse_mean": 0.054889861050199856,
-      "rmse_sd_over_seeds": 0.0014564225227458724,
-      "sam_mean": 8.176262316659646,
+      "rmse_mean": 0.05529659025440061,
+      "rmse_sd_over_seeds": 0.0015549977978505318,
+      "sam_mean": 8.177668077327587,
       "target_in_input_frac": 0.0
     },
     "random_clean|nearest|masked": {
-      "rmse_mean": 0.04644718411597256,
-      "rmse_sd_over_seeds": 0.0009529878243925551,
-      "sam_mean": 8.045862043918238,
+      "rmse_mean": 0.04645808671410441,
+      "rmse_sd_over_seeds": 0.000825671652844195,
+      "sam_mean": 8.047141822637416,
       "target_in_input_frac": 0.0
     }
   },
@@ -296,6 +296,68 @@
         0.009348577679833396,
         0.005208858183792071,
         0.013563273222858292
+      ]
+    },
+    "4": {
+      "mask|least_cloudy|first": [
+        -0.0003622885860071552,
+        -0.0005103599472419829,
+        -0.0002351047005504377
+      ],
+      "mask|least_cloudy|nearest": [
+        -0.0003658652057422809,
+        -0.000488623223888378,
+        -0.00025545388235951585
+      ],
+      "input(nearest-first)|least_cloudy|unmasked": [
+        -0.0057551575687851885,
+        -0.007791214341177016,
+        -0.0038271036306913604
+      ],
+      "input(nearest-first)|least_cloudy|masked": [
+        -0.005758734188520315,
+        -0.007803580378682384,
+        -0.0038281306673565714
+      ],
+      "mask|random_clean|first": [
+        -0.008411415637758803,
+        -0.010811653814140568,
+        -0.006220955851625793
+      ],
+      "mask|random_clean|nearest": [
+        -0.010411960921595218,
+        -0.013277994047815876,
+        -0.007799013025661997
+      ],
+      "input(nearest-first)|random_clean|unmasked": [
+        -0.007411273981817067,
+        -0.009292808986976056,
+        -0.005676628139421899
+      ],
+      "input(nearest-first)|random_clean|masked": [
+        -0.009411819265653482,
+        -0.011177682919703696,
+        -0.0077875571603093436
+      ],
+      "target(random-least)|first|unmasked": [
+        0.0222906511817024,
+        0.01640359287805579,
+        0.028211343454593717
+      ],
+      "target(random-least)|first|masked": [
+        0.01424152412995075,
+        0.009328363755269463,
+        0.01877652018719041
+      ],
+      "target(random-least)|nearest|unmasked": [
+        0.02063453476867052,
+        0.014888439031438553,
+        0.026671077063893545
+      ],
+      "target(random-least)|nearest|masked": [
+        0.010588439052817583,
+        0.006517145629040904,
+        0.014903112221767916
       ]
     }
   },
