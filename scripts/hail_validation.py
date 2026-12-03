@@ -21,6 +21,7 @@
 """
 import argparse
 import json
+import re
 import shutil
 import sys
 from datetime import date, datetime, timedelta
@@ -40,10 +41,12 @@ from train_step2 import build_dataset
 from eval_protocol import CLEAN_PIXEL_THRESH
 from validation_extras import StreamingQuantile, predict
 from anomaly_detection import scores, nd, VEG_NDVI, B8, B4, B8A, B5, DETECTORS
-from fetch_s2_l2a import STAC, write_date
+from rasterio.enums import Resampling
+from fetch_s2_l2a import BAND_ASSETS, CLOUDY_SCL, STAC, baseline, read_asset, write_date
 
 PATCH_M, RES = 2560, 20
 PX = PATCH_M // RES
+REF_MAX_CLOUD = 0.1  # як ref_max_cloud у SEN12MSCRTSPatchDataset
 
 
 def stac_items(lon, lat, start, end, collection):
@@ -111,6 +114,10 @@ def main():
     ap.add_argument("--post-days", type=int, default=30)
     ap.add_argument("--max-cloud", type=float, default=60)
     ap.add_argument("--target-max-cloud", type=float, default=0.3)
+    ap.add_argument("--shard", type=int, default=0, help="паралельні процеси: цей бере події shard::n_shards")
+    ap.add_argument("--n-shards", type=int, default=1)
+    ap.add_argument("--min-control", type=int, default=4, help="мінімум контрольних фрагментів у сцені")
+    ap.add_argument("--max-pre-dates", type=int, default=6, help="скільки дат до граду читати, шукаючи чисту")
     ap.add_argument("--ctrl-km", type=float, default=18)
     ap.add_argument("--collection", default="sentinel-2-l2a")
     ap.add_argument("--work", default="data/l2a_hail")
@@ -143,6 +150,7 @@ def main():
     events.sort(key=lambda e: e["date"])
     if args.max_events:
         events = events[:args.max_events]
+    events = events[args.shard::args.n_shards]
     print(f"{len(events)} подій у вегетаційні місяці", flush=True)
 
     for e in events:
@@ -151,23 +159,51 @@ def main():
         rec = {"id": e["id"], "date": str(e["date"]), "lat": e["lat"], "lon": e["lon"], "city": e.get("city")}
         start, end = e["date"] - timedelta(days=args.pre_days), e["date"] + timedelta(days=args.post_days)
         items = stac_items(e["lon"], e["lat"], start, end, args.collection)
+        # окремі сцени earth-search досі вказують на JP2 у бакеті requester-pays - лише COG
+        items = [i for i in items if all(i["assets"].get(a, {}).get("href", "").endswith(".tif")
+                                         for a in BAND_ASSETS + ["scl"] if a)]
         if not items:
             rec["skip"] = "немає сцен"
             done_path.open("a").write(json.dumps(rec, ensure_ascii=False) + "\n")
             continue
-        epsg = int(str(items[0]["properties"].get("proj:code", items[0]["properties"].get("proj:epsg"))).split(":")[-1])
-        items = [i for i in items if int(str(i["properties"].get("proj:code", i["properties"].get("proj:epsg"))).split(":")[-1]) == epsg]
-        boxes = layout(e["lon"], e["lat"], epsg, args.ctrl_km)
-        area = lonlat_union(boxes, epsg)
+        # Зона граду (3 × 3) мусить бути цілком у сцені; контрольні фрагменти рознесені на ~18 км і біля
+        # краю тайла частина з них випадає - такі фрагменти відкидаються (лишаються ті, що покриті щонайменше
+        # у 90 % придатних дат), а дати беруться лише ті, де покрито всі залишені фрагменти.
+        epsg_of = lambda i: int(str(i["properties"].get("proj:code", i["properties"].get("proj:epsg"))).split(":")[-1])
+        cands = {}
+        for g in {epsg_of(i) for i in items}:
+            bx = layout(e["lon"], e["lat"], g, args.ctrl_km)
+            polys = [lonlat_union([b_], g) for b_ in bx]
+            rows = []
+            for it in (i for i in items if epsg_of(i) == g):
+                fp = shape(it["geometry"])
+                cov = [fp.intersection(pp).area / pp.area >= 0.99 for pp in polys]
+                if all(c for (zn, _, _), c in zip(bx, cov) if zn == "event") and \
+                        it["properties"].get("eo:cloud_cover", 100) <= args.max_cloud:
+                    rows.append((it, cov))
+            cands[g] = (bx, rows)
+        epsg = max(cands, key=lambda g: len({r[0]["properties"]["datetime"][:10] for r in cands[g][1]}))
+        bx, rows = cands[epsg]
+        ctrl_ids = [j for j, (zn, _, _) in enumerate(bx) if zn == "control"]
+        keep = [j for j in ctrl_ids if rows and sum(r[1][j] for r in rows) >= 0.9 * len(rows)]
+        sel = [j for j, (zn, _, _) in enumerate(bx) if zn == "event"] + keep
+        boxes = [(zn, n, b_) for n, (zn, _, b_) in enumerate(bx[j] for j in sel if bx[j][0] == "event")]
+        boxes += [("control", n, bx[j][2]) for n, j in enumerate(keep)]
+        n_ctrl = len(keep)
+        rec["n_control"] = n_ctrl
         best = {}
-        for it in items:
+        for it, cov in rows:
+            if not all(cov[j] for j in sel):
+                continue
             d = it["properties"]["datetime"][:10]
-            cover = shape(it["geometry"]).intersection(area).area / area.area
-            key = (cover, -it["properties"].get("eo:cloud_cover", 100))
+            key = (-it["properties"].get("eo:cloud_cover", 100), baseline(it))
             if d not in best or key > best[d][0]:
                 best[d] = (key, it)
-        dates = [(d, v[1]) for d, v in sorted(best.items())
-                 if v[0][0] > 0.95 and v[1]["properties"].get("eo:cloud_cover", 100) <= args.max_cloud]
+        dates = [(d, v[1]) for d, v in sorted(best.items())]
+        if n_ctrl < args.min_control:
+            rec["skip"] = f"мало контрольних фрагментів у сцені: {n_ctrl}"
+            done_path.open("a").write(json.dumps(rec, ensure_ascii=False) + "\n")
+            continue
         pre = [d for d, _ in dates if date.fromisoformat(d) < e["date"]]
         post = [d for d, _ in dates if date.fromisoformat(d) > e["date"]]
         if len(pre) < 2 or not post:
@@ -175,16 +211,67 @@ def main():
             done_path.open("a").write(json.dumps(rec, ensure_ascii=False) + "\n")
             continue
 
-        region_dir = Path(args.work) / f"ev_{e['id'].replace(':', '_').replace('/', '_')[:60]}"
-        for t, (d, it) in enumerate(dates):
-            write_date(t, d, it, boxes, region_dir, epsg, PX, RES)
+        # Моделі потрібні лише ціль (перший чистий знімок після граду), найпізніший чистий знімок до неї
+        # (опорне значення) і найближча дата перед ціллю, тож дати читаються ліниво: вперед від граду до
+        # першої чистої, назад від граду до першої чистої. Повне завантаження 90 діб - ~30 хв на подію.
+        region_dir = Path(args.work) / ("ev_" + re.sub(r"[^0-9A-Za-z_-]+", "_", e["id"])[:60])
+        shutil.rmtree(region_dir, ignore_errors=True)  # залишки перерваного прогону мали б іншу розкладку
+        got, cld, bad = [], {}, 0
 
-        cld = {}
-        for t, (d, _) in enumerate(dates):
-            vals = [np.mean(rasterio.open(p).read(1) / 100.0)
-                    for p in (region_dir / "zones").glob(f"*/CLD/{t}/*.tif")]
-            cld[t] = float(np.mean(vals))
-        post_t = [t for t, (d, _) in enumerate(dates) if date.fromisoformat(d) > e["date"] and cld[t] <= args.target_max_cloud]
+        def fetch(d, it):
+            nonlocal bad
+            t = len(got)
+            try:
+                write_date(t, d, it, boxes, region_dir, epsg, PX, RES)
+            except Exception:  # пошкоджений чи недоступний файл сцени: відкидаємо лише цю дату
+                bad += 1
+                for p in (region_dir / "zones").glob(f"*/*/{t}"):
+                    shutil.rmtree(p, ignore_errors=True)
+                return None
+            got.append((d, it))
+            cld[t] = float(np.mean([np.mean(rasterio.open(p).read(1) / 100.0)
+                                    for p in (region_dir / "zones").glob(f"*/CLD/{t}/*.tif")]))
+            return cld[t]
+
+        def scl_cloud(it):
+            """Хмарність зон лише за маскою SCL (один файл замість 14) - для відбору дат."""
+            try:
+                scl = read_asset(it["assets"]["scl"]["href"], [b for _, _, b in boxes], PX, Resampling.nearest, None, attempts=2)
+            except Exception:
+                return None
+            return float(np.isin(scl, CLOUDY_SCL).mean())
+
+        post = [(d, it) for d, it in dates if date.fromisoformat(d) > e["date"]]
+        pre = [(d, it) for d, it in dates if date.fromisoformat(d) < e["date"]]
+        tgt, prev = None, None  # prev - найближча дата перед ціллю (x_near моделі)
+        for j, (d, it) in enumerate(post):
+            c = scl_cloud(it)
+            if c is not None and c <= args.target_max_cloud:
+                c = fetch(d, it)
+                if c is not None and c <= args.target_max_cloud:
+                    tgt = len(got) - 1
+                    prev = post[j - 1] if j > 0 else None
+                    break
+        n_pre = 0
+        if tgt is not None:
+            ref = None
+            for d, it in list(reversed(pre))[:args.max_pre_dates]:
+                c = scl_cloud(it)
+                if c is not None and c <= REF_MAX_CLOUD:
+                    ref = (d, it)
+                    break
+            for d, it in {x[0]: x for x in (prev, ref, pre[-1] if pre else None) if x}.values():
+                c = fetch(d, it)
+                n_pre += c is not None and date.fromisoformat(d) < e["date"]
+        dates = got
+        if bad:
+            rec["unreadable_dates"] = bad
+        if tgt is not None and n_pre == 0:
+            rec["skip"] = "немає прочитаних знімків до граду"
+            done_path.open("a").write(json.dumps(rec, ensure_ascii=False) + "\n")
+            shutil.rmtree(region_dir, ignore_errors=True)
+            continue
+        post_t = [] if tgt is None else [tgt]
         if not post_t:
             rec["skip"] = "немає чистого знімка після граду"
         else:
@@ -192,7 +279,7 @@ def main():
             rec["target_date"] = dates[tgt][0]
             rec["days_after"] = (date.fromisoformat(dates[tgt][0]) - e["date"]).days
             dsets = {}
-            for zn, n in (("event", 9), ("control", 8)):
+            for zn, n in (("event", 9), ("control", n_ctrl)):
                 dsets[zn] = SEN12MSCRTSPatchDataset(root=region_dir, roi_dir="zones", roi=zn, patch_indices=range(n),
                                                     img_size=PX, target_mode="random_clean", target_max_cloud=0.3,
                                                     seed=0, near_mode="prior", ref_select="latest_clean",
@@ -257,16 +344,21 @@ def summarize(done_path, out, seeds, alpha):
             bs = [diff[rng.integers(0, len(diff), len(diff))].mean() for _ in range(2000)]
             lines.append(f"| {d} | {a[:, 0].mean():.3f} | {a[:, 1].mean():.3f} | {diff.mean():+.3f} "
                          f"[{np.percentile(bs, 2.5):+.3f}; {np.percentile(bs, 97.5):+.3f}] | {(diff > 0).sum()}/{len(diff)} |")
-        lines += ["", "| Дата | Місце | Ціль (+діб) | NDRE: град / контроль | NDVI: град / контроль | ΔNDVI спостер.−прогноз: град / контроль |",
+        # Таблиця по подіях (дата, місце, координати) дозволяє відтворити сирі звіти ESWD, а угода ESSL
+        # (п. iv, ix) забороняє їх публікувати: вона йде в окремий файл, який .gitignore не пускає в репозиторій.
+        lines.append("")
+        lines.append("Джерело: European Severe Weather Database, ESSL (eswd.eu); Dotzek et al. (2009).")
+        private = ["| Дата | Місце | Ціль (+діб) | NDRE: град / контроль | NDVI: град / контроль | ΔNDVI спостер.−прогноз: град / контроль |",
                   "|---|---|---|---|---|---|"]
         for r in ok:
             s0 = r["seeds"][str(seeds[0])]
             f = lambda z, d: s0[z]["frac_flagged"][d]
             g = lambda z: s0[z]["obs_minus_pred_ndvi"]
             fmt = lambda v: "-" if v is None else f"{v:.3f}"
-            lines.append(f"| {r['date']} | {r.get('city') or ''} ({r['lat']:.3f}, {r['lon']:.3f}) | {r['target_date']} (+{r['days_after']}) | "
+            private.append(f"| {r['date']} | {r.get('city') or ''} ({r['lat']:.3f}, {r['lon']:.3f}) | {r['target_date']} (+{r['days_after']}) | "
                          f"{fmt(f('event', 'ndre'))} / {fmt(f('control', 'ndre'))} | {fmt(f('event', 'ndvi'))} / {fmt(f('control', 'ndvi'))} | "
                          f"{fmt(g('event'))} / {fmt(g('control'))} |")
+        (out / "events_private.md").write_text("\n".join(private) + "\n")
     (out / "report.md").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
 
