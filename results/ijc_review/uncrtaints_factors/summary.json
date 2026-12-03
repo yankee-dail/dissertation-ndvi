@@ -1,0 +1,117 @@
+{
+  "cells": {
+    "least_cloudy|first|unmasked": {
+      "rmse_mean": 0.042083004368814056,
+      "rmse_sd_over_seeds": 0.0,
+      "sam_mean": 8.96400069837217,
+      "target_in_input_frac": 0.4925925925925926
+    },
+    "least_cloudy|first|masked": {
+      "rmse_mean": 0.04172198940413418,
+      "rmse_sd_over_seeds": 0.0,
+      "sam_mean": 8.958424387154755,
+      "target_in_input_frac": 0.4925925925925926
+    },
+    "least_cloudy|nearest|unmasked": {
+      "rmse_mean": 0.03634000409877411,
+      "rmse_sd_over_seeds": 0.0,
+      "sam_mean": 8.240564887611955,
+      "target_in_input_frac": 0.0
+    },
+    "least_cloudy|nearest|masked": {
+      "rmse_mean": 0.03597379440993623,
+      "rmse_sd_over_seeds": 0.0,
+      "sam_mean": 8.235778533970867,
+      "target_in_input_frac": 0.0
+    },
+    "random_clean|first|unmasked": {
+      "rmse_mean": 0.06394478843926832,
+      "rmse_sd_over_seeds": 0.0,
+      "sam_mean": 11.06396543538129,
+      "target_in_input_frac": 0.15185185185185185
+    },
+    "random_clean|first|masked": {
+      "rmse_mean": 0.057338592270908526,
+      "rmse_sd_over_seeds": 0.0,
+      "sam_mean": 10.981579169021662,
+      "target_in_input_frac": 0.15185185185185185
+    },
+    "random_clean|nearest|unmasked": {
+      "rmse_mean": 0.054400838835647815,
+      "rmse_sd_over_seeds": 0.0,
+      "sam_mean": 8.382730408951089,
+      "target_in_input_frac": 0.0
+    },
+    "random_clean|nearest|masked": {
+      "rmse_mean": 0.04627393070802259,
+      "rmse_sd_over_seeds": 0.0,
+      "sam_mean": 8.237975241083195,
+      "target_in_input_frac": 0.0
+    }
+  },
+  "paired_effects_rmse": {
+    "0": {
+      "mask|least_cloudy|first": [
+        -0.0003622885860071552,
+        -0.0005103599472419829,
+        -0.0002351047005504377
+      ],
+      "mask|least_cloudy|nearest": [
+        -0.0003658652057422809,
+        -0.000488623223888378,
+        -0.00025545388235951585
+      ],
+      "input(nearest-first)|least_cloudy|unmasked": [
+        -0.0057551575687851885,
+        -0.007791214341177016,
+        -0.0038271036306913604
+      ],
+      "input(nearest-first)|least_cloudy|masked": [
+        -0.005758734188520315,
+        -0.007803580378682384,
+        -0.0038281306673565714
+      ],
+      "mask|random_clean|first": [
+        -0.006244367060523314,
+        -0.007938043383767197,
+        -0.0046845641336836575
+      ],
+      "mask|random_clean|nearest": [
+        -0.007735492827813919,
+        -0.00973995015385204,
+        -0.005856050635760711
+      ],
+      "input(nearest-first)|random_clean|unmasked": [
+        -0.009544275239059978,
+        -0.011320773509538012,
+        -0.00774908981622301
+      ],
+      "input(nearest-first)|random_clean|masked": [
+        -0.011072542603380395,
+        -0.012940264501449642,
+        -0.009243662019094044
+      ],
+      "target(random-least)|first|unmasked": [
+        0.021914395301732132,
+        0.016530951205727267,
+        0.027507495822264225
+      ],
+      "target(random-least)|first|masked": [
+        0.01552835868870784,
+        0.010748901545004337,
+        0.02007782688532302
+      ],
+      "target(random-least)|nearest|unmasked": [
+        0.018125277631457343,
+        0.012861640909600453,
+        0.023577205416384254
+      ],
+      "target(random-least)|nearest|masked": [
+        0.010238505133690803,
+        0.006053610104326587,
+        0.014538863174215683
+      ]
+    }
+  },
+  "note": "least_cloudy рахується один раз (seed 0); ефекти маски й входу для нього однакові в усіх seed"
+}
