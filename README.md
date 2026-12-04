@@ -115,3 +115,19 @@ GPU runs were made in Google Colab with the drivers in `colab/`, which commit th
 | Table 7, negative results | `scripts/train_step2.py` (S1, phenology penalty, ERA5), `colab/monograph_a0_zeroinit.py` | `results/ablation_s1/`, `results/phen_*`, `results/era5_phen_full*/`, `results/stratify_by_gap*/` |
 
 Data: the official test split of SEN12MS-CR-TS (see above); site roles are listed in Table 1 of the paper.
+
+## Reproducing the EEET paper (calibrated uncertainty for daily crop monitoring)
+
+| Paper item | Script | Results |
+|---|---|---|
+| Table 1, Table S1, SEN12MS-CR-TS roles | `scripts/variogram_blocks.py` | `results/variogram_blocks/` |
+| Reconstruction and its calibration (Results, first section) | `scripts/validation_extras.py`, `scripts/calib_diagnostics.py`, `scripts/multi_roi_eval.py`, `scripts/multi_roi_ensemble.py`, `scripts/uncrtaints_ourprotocol.py` | `results/validation_extras/`, `results/calib_diagnostics/`, `results/multi_roi*/`, `results/uncrtaints_ourprotocol/` |
+| Figure S1, example maps | `scripts/example_maps.py`, `colab/ijc_review_experiments.py` (D) | `results/eeet_revision/example_maps.npz` |
+| Table S2, L2A zones and scenes | `scripts/fetch_s2_l2a.py` | `data/l2a/*/manifest.json` |
+| Causal forecast, synthetic stress (L2A) | `scripts/train_step2.py`, `scripts/l2a_ndre_paired.py`, `scripts/summarize_l2a.py` | `results/l2a_*`, `results/l2a_report*.md` |
+| Hail check | `scripts/hail_validation.py` | `results/hail_validation/` |
+| Table 2, Table S3, camera fusion | `scripts/phenocam_s2.py`, `scripts/phenocam_analysis.py` | `results/phenocam/`, `results/phenocam_gcc/` |
+| Camera events, real NDVI drops | `scripts/phenocam_events.py`, `scripts/real_events.py` | `results/phenocam_events/`, `results/real_events/` |
+| Tables 3 and 4, Table S4, Figure 2, daily field state in Poltava | `scripts/field_state.py` (`--qc results/data_audit/summary.json` for the QC variant) | `results/field_state_poltava/`, `results/field_state_poltava_qc/` |
+| Scene quality audit | `scripts/data_audit.py` | `results/data_audit/` |
+| Table 5 and bootstrap intervals for Poltava | `scripts/field_state_bootstrap.py` | `results/eeet_revision/poltava_dependence.json` |
