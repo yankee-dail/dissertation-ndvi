@@ -5,6 +5,7 @@
   C. офіційний test_reconstruct.py UnCRtainTS двічі: на обох ROI america (106 + 132, як у прогоні,
      що дав 0,0236) і лише на тестовій ROI 132 - чи 0,0236 усереднено разом із навчальною ділянкою 106.
      Потрібен ще s1_america_test (завантажувач SEN12MS-CR-TS читає S1 навіть для noSAR).
+  D. рецензія EEET: scripts/example_maps.py - карти похибки й півширини інтервалу для двох тестових фрагментів.
 Дані: лише s2_america_test (тест) і s2_asiaEast_test (калібрування); S1 не потрібен.
 Ваги наших моделей уже в гілці monograph-experiments; ваги UnCRtainTS noSAR_1 - з pCloud.
 
@@ -14,7 +15,7 @@
     2. Клітинка:  !curl -sfL -H "Authorization: token $GITHUB_TOKEN" -o ijc_review_experiments.py \
                     https://raw.githubusercontent.com/yankee-dail/dissertation-ndvi/monograph-experiments/colab/ijc_review_experiments.py \
                     && python ijc_review_experiments.py
-    Лише один експеримент:  python ijc_review_experiments.py A   (або B, або C)
+    Лише один експеримент:  python ijc_review_experiments.py A   (або B, C, D)
 
 Ідемпотентний: після кожного seed / кожної конфігурації - коміт і push у гілку ijc-review-experiments;
 повторний запуск після скидання сесії продовжує з того місця, де зупинився.
@@ -41,6 +42,7 @@ PCLOUD_CODE = "kZsdbk0Z5Y2Y2UEm48XLwOvwSVlL8R2L3daV"
 OUT_A = "results/ijc_review/conformal_unnormalized"
 OUT_B = "results/ijc_review/uncrtaints_factors"
 OUT_C = "results/ijc_review/uncrtaints_official"
+OUT_D = "results/eeet_revision/example_maps.npz"
 S1_AMERICA_SHA = "416d3d94c6b0f8a7b5c729ed754aa5a52e4dc662ac64b779c57956d31b5cd91ceee6dc3dcde6d08531e949ab9bb25a810be807e14d0cc7a2675dcbc12abf7a12"
 
 
@@ -158,7 +160,7 @@ def official_runs(raw, remote):
 
 
 def main():
-    which = set(sys.argv[1:]) or {"A", "B", "C"}
+    which = set(sys.argv[1:]) or {"A", "B", "C", "D"}
     token = (os.environ.get("GITHUB_TOKEN") or "").strip()
     if not token:
         sys.exit("GITHUB_TOKEN відсутній - встанови os.environ['GITHUB_TOKEN'] у клітинці ноутбука")
@@ -174,7 +176,9 @@ def main():
         run(f"git checkout -B {BRANCH} origin/{BRANCH}", cwd=REPO)
     else:
         run(f"git checkout -B {BRANCH} origin/{BASE}", cwd=REPO)
-    for f in ("scripts/conformal_unnormalized.py", "scripts/uncrtaints_protocol_factors.py"):
+    needed = {"A": "scripts/conformal_unnormalized.py", "B": "scripts/uncrtaints_protocol_factors.py",
+              "D": "scripts/example_maps.py"}
+    for f in (needed[k] for k in which if k in needed):
         if not os.path.exists(f"{REPO}/{f}"):
             sys.exit(f"{f} немає в гілці {BASE} - спершу закоміть і запуш його з Mac")
 
@@ -215,6 +219,13 @@ def main():
         for i in range(1, len(SEEDS) + 1):  # кожен виклик дораховує ще один seed (кеш у JSON)
             run(f"{base} --seeds {' '.join(map(str, SEEDS[:i]))}", cwd=REPO)
             commit_push([OUT_B], f"IJC review: UnCRtainTS protocol factors, seeds 0-{SEEDS[i - 1]}", remote)
+
+    if "D" in which:
+        if os.path.exists(f"{REPO}/{OUT_D}"):
+            print("D: вже є - пропускаю", flush=True)
+        else:
+            run(f"python scripts/example_maps.py --root data/raw --seed 0 --out {OUT_D}", cwd=REPO)
+            commit_push([OUT_D], "EEET review: example error and interval maps, america/132", remote)
 
     if "C" in which:
         setup_uncrtaints()
