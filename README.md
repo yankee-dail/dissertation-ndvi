@@ -94,3 +94,24 @@ land cover.
 ряду. `least_cloudy_raw` в `eval_protocol.py` відтворює цей ефект; `least_cloudy_strict`
 і `linear_interp` явно виключають цільовий кадр. Різниця RMSE між `raw` і
 `leak_free`-підвибіркою - це міра завищення базового методу в літературі.
+
+## Reproducing the IJC paper (leakage-free evaluation of cloud gap reconstruction)
+
+All numbers in the paper come from the scripts below; results are stored as JSON in `results/`.
+GPU runs were made in Google Colab with the drivers in `colab/`, which commit their results back to this repository.
+
+| Paper item | Script | Results |
+|---|---|---|
+| Table 1, site roles; variogram radius | `scripts/variogram_blocks.py` | `results/variogram_blocks/` |
+| Table 2, leakage and target rule | `scripts/leakage_full.py` | `results/leakage_full/` |
+| Table 3, validation schemes (CPU prototype) | `scripts/train_step2.py` | `results/step2_1roi_v2/`, `results/step2_3roi_v2/`, `results/step2_final/` |
+| Table 4, all baselines on america/132 (GPU, 5 seeds) | `scripts/train_step2.py`, `scripts/validation_extras.py`, `colab/step2_interp_gpu.py` | `results/step2_interp_gpu_256_seed*/`, `results/validation_extras/` |
+| Table 4 and Section 3.4, UnCRtainTS under our protocol | `scripts/uncrtaints_ourprotocol.py` | `results/uncrtaints_ourprotocol/` |
+| Table 5, UnCRtainTS: target rule x input frames x cloud mask; official test script | `scripts/uncrtaints_protocol_factors.py`, `colab/ijc_review_experiments.py` (B, C) | `results/ijc_review/uncrtaints_factors/`, `results/ijc_review/uncrtaints_official/` |
+| Table 6, transfer to unseen sites and ensemble | `scripts/multi_roi_eval.py`, `scripts/multi_roi_ensemble.py`, `colab/monograph_d_multiroi.py`, `colab/monograph_d2_ensemble.py` | `results/multi_roi/`, `results/multi_roi_ens/` |
+| Section 3.6, split conformal calibration | `scripts/train_step2_uncertainty.py`, `scripts/validation_extras.py`, `scripts/calib_diagnostics.py` | `results/uncertainty_gpu_256_seed*/`, `results/validation_extras/`, `results/calib_diagnostics/` |
+| Section 3.6, constant-width conformal baseline | `scripts/conformal_unnormalized.py`, `colab/ijc_review_experiments.py` (A) | `results/ijc_review/conformal_unnormalized/` |
+| Section 3.2, gain by gap length | `scripts/stratify_by_gap.py` | `results/stratify_by_gap*/` |
+| Table 7, negative results | `scripts/train_step2.py` (S1, phenology penalty, ERA5), `colab/monograph_a0_zeroinit.py` | `results/ablation_s1/`, `results/phen_*`, `results/era5_phen_full*/`, `results/stratify_by_gap*/` |
+
+Data: the official test split of SEN12MS-CR-TS (see above); site roles are listed in Table 1 of the paper.
