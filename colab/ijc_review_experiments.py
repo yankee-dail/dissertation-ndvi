@@ -174,6 +174,8 @@ def main():
     run("git fetch origin", cwd=REPO)
     if run(f"git rev-parse --verify origin/{BRANCH}", cwd=REPO, check=False) == 0:
         run(f"git checkout -B {BRANCH} origin/{BRANCH}", cwd=REPO)
+        # нові скрипти з'являються в BASE - підтягуємо їх у гілку результатів
+        run(f'git -c user.email="colab@example.com" -c user.name="Colab GPU run" merge --no-edit origin/{BASE}', cwd=REPO)
     else:
         run(f"git checkout -B {BRANCH} origin/{BASE}", cwd=REPO)
     needed = {"A": "scripts/conformal_unnormalized.py", "B": "scripts/uncrtaints_protocol_factors.py",
