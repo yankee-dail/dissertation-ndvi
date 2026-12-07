@@ -69,7 +69,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--series", required=True)
     ap.add_argument("--season", nargs=2, default=["2021-04-01", "2021-10-15"])
-    ap.add_argument("--boot", type=int, default=500)
+    ap.add_argument("--boot", type=int, default=1000)
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     z = np.load(a.series)
@@ -113,6 +113,11 @@ def main():
         if acc.any():
             conds.append((r[acc] > 0.15).mean())
         shares.append(share(Qb, 0.15, np.array([np.sum(tp == p) for p in patches], float)))
+    conds_fixed = []  # калібрування фіксоване, перевибираються лише тестові фрагменти
+    for _ in range(a.boot):
+        it = np.concatenate([ti_[p] for p in rng.choice(list(ti_), len(ti_))])
+        acc = ht[it] <= 0.15
+        conds_fixed.append((rt[it][acc] > 0.15).mean())
     tdates = np.unique(Pt[:, 1]); di = {d: np.flatnonzero(Pt[:, 1] == d) for d in tdates}
     covd = [(rt[it] <= ht[it]).mean() for it in
             (np.concatenate([di[d] for d in rng.choice(tdates, len(tdates))]) for _ in range(a.boot))]
@@ -129,7 +134,8 @@ def main():
                                  "P_miss_and_accepted": float(((ht <= D) & (rt > D)).mean()),
                                  "coverage_within_accepted": float((rt[ht <= D] <= ht[ht <= D]).mean())}
                         for D in (0.10, 0.15, 0.20)},
-           "P_miss_given_accepted_0.15_ci95_patch_bootstrap": ci(conds), "B": a.boot}
+           "P_miss_given_accepted_0.15_ci95_patch_bootstrap": ci(conds),
+           "P_miss_given_accepted_0.15_ci95_test_patches_only": ci(conds_fixed), "B": a.boot}
     with open(a.out, "w") as f:
         json.dump(res, f, indent=1)
     print(json.dumps(res, indent=1))

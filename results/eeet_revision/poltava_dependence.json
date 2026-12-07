@@ -1,5 +1,4 @@
 {
- "source": "results/eeet_revision/poltava_plot_series.npz (extracted with scripts/field_state.load_zone, block 8 px, min_clear 0.9)",
  "pairs": {
   "calib": 659343,
   "test": 750358
@@ -11,11 +10,11 @@
  "coverage_gapxmonth": 0.9049240495869971,
  "coverage_ci95_patch_bootstrap_calib_and_test": [
   0.886,
-  0.918
+  0.919
  ],
  "coverage_ci95_date_bootstrap": [
-  0.887,
-  0.924
+  0.885,
+  0.923
  ],
  "coverage_per_patch_p5_p95": [
   0.825,
@@ -27,7 +26,7 @@
   "0.2": 0.43673731835815444
  },
  "check_share_0.15_ci95_patch_bootstrap": [
-  0.45,
+  0.451,
   0.64
  ],
  "accepted": {
@@ -54,5 +53,9 @@
   0.022,
   0.1
  ],
- "B": 500
+ "P_miss_given_accepted_0.15_ci95_test_patches_only": [
+  0.059,
+  0.103
+ ],
+ "B": 1000
 }
