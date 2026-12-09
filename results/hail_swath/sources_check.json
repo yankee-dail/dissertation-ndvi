@@ -1,0 +1,127 @@
+{
+ "checked_utc": "2026-12-09T19:49:47Z",
+ "mrms_products_mesh": [
+  "CONUS/MESH_00.50/",
+  "CONUS/MESH_Max_120min_00.50/",
+  "CONUS/MESH_Max_1440min_00.50/",
+  "CONUS/MESH_Max_240min_00.50/",
+  "CONUS/MESH_Max_30min_00.50/",
+  "CONUS/MESH_Max_360min_00.50/",
+  "CONUS/MESH_Max_60min_00.50/"
+ ],
+ "mrms_daily": {
+  "product": "CONUS/MESH_Max_1440min_00.50/",
+  "first": "20201014",
+  "last": "20261209",
+  "days_per_year": {
+   "2020": 79,
+   "2021": 365,
+   "2022": 365,
+   "2023": 365,
+   "2024": 366,
+   "2025": 365,
+   "2026": 343
+  }
+ },
+ "mesh_sample": {
+  "day": "20260715",
+  "key": "CONUS/MESH_Max_1440min_00.50/20260715/MRMS_MESH_Max_1440min_00.50_20260715-233000.grib2.gz",
+  "files_that_day": 48,
+  "bytes": 971081,
+  "var": "unknown",
+  "units": "unknown",
+  "shape": [
+   3500,
+   7000
+  ],
+  "lat": [
+   20.005001,
+   54.995
+  ],
+  "lon": [
+   -129.995,
+   -60.00500199999999
+  ],
+  "corn_belt_max_mm": 64.0,
+  "corn_belt_km2_mesh_ge_25mm": 230.0,
+  "corn_belt_km2_mesh_ge_40mm": 47.0
+ },
+ "iem_mtarchive_mesh": {
+  "2016": [],
+  "2018": [],
+  "2019": [],
+  "2020": [
+   "MESH",
+   "MESH_Max_1440min"
+  ]
+ },
+ "cdl": {
+  "extent": {
+   "interval": [
+    [
+     "2008-01-01T00:00:00Z",
+     "2021-12-31T23:59:59Z"
+    ]
+   ]
+  },
+  "items_over_iowa": {
+   "2015": 70,
+   "2016": 70,
+   "2017": 70,
+   "2018": 70,
+   "2019": 70,
+   "2020": 70,
+   "2021": 105,
+   "2022": 0,
+   "2023": 0,
+   "2024": 0,
+   "2025": 0
+  }
+ },
+ "spc": {
+  "1955-2024_hail.csv.zip": 200,
+  "1955-2023_hail.csv.zip": 200,
+  "daily_210710": "200, рядків 12",
+  "daily_230701": "200, рядків 28",
+  "daily_250615": "200, рядків 38"
+ },
+ "s2_l2a_iowa_july": {
+  "2018": "HTTP 502",
+  "2019": "HTTP 502",
+  "2020": "HTTP 502",
+  "2021": "HTTP 502",
+  "2022": "HTTP 502",
+  "2023": "HTTP 502",
+  "2024": "HTTP 502",
+  "2025": "HTTP 502"
+ },
+ "s1_rtc_iowa_july": {
+  "2019": 36,
+  "2020": 27,
+  "2021": 29,
+  "2022": 18,
+  "2023": 10,
+  "2024": 24,
+  "2025": 27
+ },
+ "era5_land": {
+  "status": 200,
+  "sample": {
+   "time": [
+    "2023-07-01",
+    "2023-07-02",
+    "2023-07-03"
+   ],
+   "temperature_2m_max": [
+    28.0,
+    29.1,
+    31.1
+   ],
+   "precipitation_sum": [
+    null,
+    null,
+    null
+   ]
+  }
+ }
+}
