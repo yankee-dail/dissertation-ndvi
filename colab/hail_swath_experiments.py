@@ -1,0 +1,101 @@
+"""
+Стаття про детектор пошкоджень посівів (смуги граду MRMS MESH, США). Драйвер для Colab.
+
+Етапи (запускаються по одному, кожен ідемпотентний і пушить результати в гілку hail-swath):
+  check    - scripts/check_sources.py: які роки й джерела доступні (GPU не потрібен, кілька хвилин);
+  catalog  - scripts/mrms_swaths.py: каталог смуг граду MESH >= 25 мм за травень–серпень обраних років
+             + точкові звіти SPC (GPU не потрібен; ~2–4 год на 4 роки, переважно завантаження MESH);
+  (далі: train, predict, eval - з'являться після перших двох етапів).
+
+ВИКОРИСТАННЯ в Colab:
+    1. Клітинка:  import os; from google.colab import userdata
+                  os.environ["GITHUB_TOKEN"] = userdata.get("GITHUB_TOKEN")
+    2. Клітинка:  !curl -sfL -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/vnd.github.raw" \
+                    -o hail_swath_experiments.py \
+                    "https://api.github.com/repos/yankee-dail/dissertation-ndvi/contents/colab/hail_swath_experiments.py?ref=master" \
+                    && python hail_swath_experiments.py check
+    Етап catalog з іншими роками:  python hail_swath_experiments.py catalog --years 2022 2023 2024 2025
+"""
+import os
+import re
+import subprocess
+import sys
+import time
+
+REPO = "/content/dissertation-ndvi"
+BRANCH = "hail-swath"
+BASE = "master"
+PIP = "pip install -q cfgrib eccodes xarray rasterio shapely pyproj scipy requests"
+
+
+def mask(text):
+    return re.sub(r"(ghp_|github_pat_)[A-Za-z0-9_]+", r"\1***", text)
+
+
+def run(cmd, cwd=None, check=True, retries=1):
+    for attempt in range(1, retries + 1):
+        print(f"$ {mask(cmd)}" + (f"  (спроба {attempt}/{retries})" if retries > 1 else ""), flush=True)
+        p = subprocess.Popen(cmd, shell=True, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        for line in p.stdout:
+            print(mask(line), end="", flush=True)
+        if p.wait() == 0:
+            return 0
+        if attempt < retries:
+            time.sleep(20)
+    if check:
+        sys.exit(f"Команда впала (код {p.returncode}): {mask(cmd)}")
+    return p.returncode
+
+
+def commit_push(paths, message, remote):
+    run("git add -f " + " ".join(paths), cwd=REPO)
+    if run("git diff --cached --quiet", cwd=REPO, check=False) == 0:
+        print("нічого нового комітити", flush=True)
+        return
+    run('git -c user.email="colab@example.com" -c user.name="Colab run" ' f'commit -m "{message}"', cwd=REPO)
+    run(f"git push {remote} {BRANCH}", cwd=REPO, retries=3)
+
+
+def checkout(remote):
+    if not os.path.isdir(f"{REPO}/.git"):
+        run(f"git clone {remote} {REPO}")
+    run("git fetch origin", cwd=REPO)
+    if run(f"git rev-parse --verify origin/{BRANCH}", cwd=REPO, check=False) == 0:
+        run(f"git checkout -B {BRANCH} origin/{BRANCH}", cwd=REPO)
+        run(f'git -c user.email="colab@example.com" -c user.name="Colab run" merge --no-edit origin/{BASE}', cwd=REPO)
+    else:
+        run(f"git checkout -B {BRANCH} origin/{BASE}", cwd=REPO)
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] not in ("check", "catalog"):
+        sys.exit("Етап: check або catalog")
+    stage, extra = sys.argv[1], sys.argv[2:]
+    token = (os.environ.get("GITHUB_TOKEN") or "").strip()
+    if not token:
+        sys.exit("GITHUB_TOKEN відсутній - встанови os.environ['GITHUB_TOKEN'] у клітинці ноутбука")
+    remote = f"https://x-access-token:{token}@github.com/yankee-dail/dissertation-ndvi.git"
+    checkout(remote)
+    for f in ("scripts/check_sources.py", "scripts/mrms_swaths.py", "scripts/mondrian.py"):
+        if not os.path.exists(f"{REPO}/{f}"):
+            sys.exit(f"{f} немає в гілці {BASE} - спершу закоміть і запуш його з Mac")
+    run(PIP)
+    os.makedirs(f"{REPO}/results/hail_swath", exist_ok=True)
+
+    if stage == "check":
+        run("python scripts/check_sources.py --out results/hail_swath/sources_check.json", cwd=REPO)
+        commit_push(["results/hail_swath/sources_check.json"], "hail-swath: data source check", remote)
+
+    if stage == "catalog":
+        run("python scripts/mrms_swaths.py --selftest", cwd=REPO)
+        years = extra[extra.index("--years") + 1:] if "--years" in extra else ["2022", "2023", "2024", "2025"]
+        for y in years:
+            out = f"data/hail_swath/events_{y}.jsonl"
+            # растри смуг (маленькі npz) і каталог - у репо; кеш MESH - ні
+            run(f"python scripts/mrms_swaths.py --years {y} --months 5 8 --spc --out {out} "
+                f"--rasters data/hail_swath/rasters --cache /content/mrms_cache", cwd=REPO, check=False)
+            commit_push([out, "data/hail_swath/rasters"], f"hail-swath: MESH swath catalog {y}", remote)
+
+
+if __name__ == "__main__":
+    main()

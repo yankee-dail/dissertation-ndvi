@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""
+Кроки 5–8: оцінювання детектора пошкоджень на смугах граду MRMS MESH.
+
+Вхід - по одному npz на подію (готує hail_swath_predict.py) на сітці Sentinel-2 20 м:
+    score_<det>      (H, W) оцінка невідповідності «більше = гірше», det ∈ ndvi, ndre, ms, dndvi
+                     (dndvi - проста різниця NDVI до/після, без моделі)
+    mesh             (H, W) MESH доби граду, мм (передискретизовано з 1 км)
+    mesh_window_max  (H, W) максимум MESH за D−3 … D+3, мм
+    dist_km          (H, W) відстань до межі смуги, км (від'ємна всередині смуги)
+    crop             (H, W) клас CDL (1 кукурудза, 5 соя, інше - інші)
+    valid            (H, W) bool: чистий піксель цілі й опорного знімка, вегетація на опорному знімку
+    ref_age_days     скаляр або (H, W): давність опорного знімка, діб
+    s1               скаляр 0/1: чи був Sentinel-1 між опорним знімком і ціллю
+    days_after       скаляр: діб від граду до цільового знімка
+    spc_rc           (k, 2) рядок/стовпчик точкових звітів SPC у сітці події (може бути порожнім)
+і один npz калібрування (каліброва зона без граду): score_<det>, ref_age_days, s1 - 1-D по пікселях.
+
+Що рахується (α задається, типово 0,1 і 0,05):
+  * ВАЛІДНІСТЬ (без міток граду): частка тривог на контрольних пікселях (mesh_window_max = 0 і
+    dist_km > --buffer-km) - загалом і для кожної групи джерел, спільний поріг проти Mondrian;
+  * ЧУТЛИВІСТЬ: частка тривог у смузі за бінами MESH (25–40, 40–60, >60 мм), за культурою,
+    за діб після граду, за кільцями відстані від межі смуги (−5 … +10 км);
+  * ROC AUC смуга проти контролю для кожної події (без порогу), медіана за подіями;
+  * СТІЙКІСТЬ до зсуву смуги: та сама чутливість для смуги, зсунутої на 2 км (середнє 4 напрямків);
+  * ТОЧКА ПРОТИ СМУГИ: схема ESWD (вікно 7,7 км навколо звіту SPC проти 8 вікон за 18 км)
+    і схема смуги на тих самих подіях. Сітка події мусить охоплювати ±22 км навколо кожного звіту,
+    інакше вікна контролю не вміщуються і звіт пропускається (NaN).
+95 % ДІ - бутстреп за подіями (перевибірка подій, пороги фіксовані).
+
+    python scripts/hail_swath_eval.py --events data/hail_swath/pred --calib data/hail_swath/calib.npz \
+        --out results/hail_swath/summary.json
+    python scripts/hail_swath_eval.py --selftest
+"""
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).parent))
+from mondrian import Thresholds, group_keys
+
+DETS = ("ndvi", "ndre", "ms", "dndvi")
+AGE_BINS = (0, 10, 20, 10_000)   # 0–10, 11–20, >20 діб
+MESH_BINS = ((25, 40), (40, 60), (60, 1e9))
+RINGS = ((-1e9, -2), (-2, 0), (0, 2), (2, 5), (5, 10))
+PX_KM = 0.02
+
+
+def age_bin(age):
+    return np.digitize(np.asarray(age, float), AGE_BINS[1:-1], right=True)
+
+
+def keys_for(age, s1, shape=None):
+    a = age_bin(age if shape is None else np.broadcast_to(age, shape))
+    s = np.broadcast_to(np.asarray(s1, int), a.shape)
+    return group_keys(a.ravel(), s.ravel()).reshape(a.shape)
+
+
+def window_means(alarm, valid, centre_rc, half_px):
+    """Частка тривог у квадратному вікні; NaN, якщо вікно не вміщується в сітку події цілком."""
+    r, c = centre_rc
+    H, W = alarm.shape
+    if r - half_px < 0 or c - half_px < 0 or r + half_px + 1 > H or c + half_px + 1 > W:
+        return np.nan
+    sl = (slice(r - half_px, r + half_px + 1), slice(c - half_px, c + half_px + 1))
+    v = valid[sl]
+    return np.nan if v.sum() < 50 else float(alarm[sl][v].mean())
+
+
+def _shift(a, dy, dx, fill):
+    out = np.full_like(a, fill, dtype=float)
+    H, W = a.shape
+    ys, yd = (slice(0, H - dy), slice(dy, H)) if dy >= 0 else (slice(-dy, H), slice(0, H + dy))
+    xs, xd = (slice(0, W - dx), slice(dx, W)) if dx >= 0 else (slice(-dx, W), slice(0, W + dx))
+    out[yd, xd] = a[ys, xs]
+    return out
+
+
+def per_event(ev, th, det, mode, buffer_km, shift_px=None):
+    s, valid = ev[f"score_{det}"], ev["valid"].astype(bool)
+    keys = keys_for(ev["ref_age_days"], ev["s1"], s.shape)
+    alarm = th[det].alarm(s, keys, mode) & valid
+    dist, mesh = ev["dist_km"], ev["mesh"]
+    if shift_px:  # зсув смуги (dy, dx) у пікселях без загортання країв: звільнене місце - «далеко від смуги»
+        dy, dx = shift_px
+        dist, mesh = _shift(dist, dy, dx, 1e9), _shift(mesh, dy, dx, 0.0)
+    ctrl = valid & (ev["mesh_window_max"] <= 0) & (dist > buffer_km)
+    sw = valid & (dist < 0)
+    out = {"control": float(alarm[ctrl].mean()) if ctrl.sum() >= 100 else np.nan,
+           "swath": float(alarm[sw].mean()) if sw.sum() >= 100 else np.nan,
+           "n_swath": int(sw.sum()), "n_control": int(ctrl.sum())}
+    for lo, hi in MESH_BINS:
+        m = sw & (mesh >= lo) & (mesh < hi)
+        out[f"mesh_{lo}"] = float(alarm[m].mean()) if m.sum() >= 50 else np.nan
+    for lo, hi in RINGS:
+        m = valid & (dist >= lo) & (dist < hi)
+        out[f"ring_{lo}_{hi}"] = float(alarm[m].mean()) if m.sum() >= 50 else np.nan
+    for name, code in (("corn", 1), ("soy", 5)):
+        m = sw & (ev["crop"] == code)
+        out[f"crop_{name}"] = float(alarm[m].mean()) if m.sum() >= 50 else np.nan
+    # ROC AUC смуга проти контролю (Манн–Вітні), без порогу
+    a, b = s[sw], s[ctrl]
+    if len(a) >= 100 and len(b) >= 100:
+        rng = np.random.default_rng(0)
+        a = rng.choice(a, min(len(a), 20000), replace=False); b = rng.choice(b, min(len(b), 20000), replace=False)
+        ranks = np.argsort(np.argsort(np.r_[a, b])) + 1
+        out["auc"] = float((ranks[:len(a)].sum() - len(a) * (len(a) + 1) / 2) / (len(a) * len(b)))
+    else:
+        out["auc"] = np.nan
+    # точка проти смуги: схема ESWD навколо кожного звіту SPC
+    half = int(round(3.85 / PX_KM)); off = int(round(18 / PX_KM))
+    pts = []
+    for r, c in np.asarray(ev.get("spc_rc", np.zeros((0, 2))), int):
+        e = window_means(alarm, valid, (r, c), half)
+        cs = [window_means(alarm, valid, (r + dr * off, c + dc * off), half)
+              for dr in (-1, 0, 1) for dc in (-1, 0, 1) if (dr, dc) != (0, 0)]
+        cs = [x for x in cs if np.isfinite(x)]
+        if np.isfinite(e) and len(cs) >= 4:
+            pts.append(e - float(np.mean(cs)))
+    out["point_minus_control"] = float(np.mean(pts)) if pts else np.nan
+    out["keys_control"] = {k: [int(alarm[ctrl & (keys == k)].sum()), int((ctrl & (keys == k)).sum())]
+                           for k in np.unique(keys[ctrl])}
+    return out
+
+
+def boot_ci(x, B=1000, seed=0):
+    x = np.asarray([v for v in x if np.isfinite(v)], float)
+    if len(x) < 3:
+        return [float(np.mean(x)) if len(x) else np.nan, np.nan, np.nan, len(x)]
+    rng = np.random.default_rng(seed)
+    m = np.array([rng.choice(x, len(x)).mean() for _ in range(B)])
+    return [float(x.mean()), float(np.percentile(m, 2.5)), float(np.percentile(m, 97.5)), len(x)]
+
+
+def evaluate(events, calib, alphas=(0.1, 0.05), buffer_km=3.0, B=1000):
+    res = {}
+    for alpha in alphas:
+        th = {d: Thresholds(alpha=alpha).fit(calib[f"score_{d}"], keys_for(calib["ref_age_days"], calib["s1"]))
+              for d in DETS}
+        for det in DETS:
+            for mode in ("marginal", "mondrian"):
+                rows = [per_event(ev, th, det, mode, buffer_km) for ev in events]
+                k = int(round(2 / PX_KM))  # 2 км на північ, південь, схід, захід; середнє чотирьох зсувів
+                shifted = [np.nanmean([per_event(ev, th, det, mode, buffer_km, shift_px=sh)["swath"]
+                                       for sh in ((k, 0), (-k, 0), (0, k), (0, -k))]) for ev in events]
+                agg = {k: boot_ci([r[k] for r in rows], B) for k in rows[0] if k not in ("keys_control",)}
+                agg["swath_shift2km"] = boot_ci(shifted, B)
+                # валідність за групами: сумарно по всіх подіях
+                tot = {}
+                for r in rows:
+                    for k, (n_al, n) in r["keys_control"].items():
+                        t = tot.setdefault(k, [0, 0]); t[0] += n_al; t[1] += n
+                agg["control_by_group"] = {k: {"alarm_rate": a / n if n else np.nan, "n": n} for k, (a, n) in tot.items()}
+                agg["thresholds"] = th[det].table()
+                res[f"alpha{alpha}/{det}/{mode}"] = agg
+    return res
+
+
+def load_events(folder):
+    return [dict(np.load(p, allow_pickle=True)) for p in sorted(Path(folder).glob("*.npz"))]
+
+
+def selftest():
+    """Синтетика: шум, що залежить від давності опорного знімка; у смузі - зсув оцінки, що росте з MESH.
+    Очікуємо: Mondrian тримає α на контролі в кожній групі, спільний поріг - ні; тривоги ростуть з MESH."""
+    rng = np.random.default_rng(1)
+    sd = {0: 0.04, 1: 0.07, 2: 0.12}
+
+    def scene(age, s1, hail=True, n=200):
+        ab = int(age_bin(age))
+        base = rng.normal(0, sd[ab] * (0.8 if s1 else 1.0), (n, n))
+        yy, xx = np.mgrid[0:n, 0:n]
+        dist = (np.abs(yy - n / 2) - 15) * PX_KM if hail else np.full((n, n), 99.0)
+        mesh = np.where(dist < 0, 25 + 50 * np.clip(-dist / 0.3, 0, 1), 0.0)
+        eff = np.where(mesh >= 60, 0.25, np.where(mesh >= 40, 0.12, np.where(mesh >= 25, 0.05, 0)))
+        ev = {f"score_{d}": base + eff * (1.0 if d != "dndvi" else 0.7) for d in DETS}
+        ev.update(mesh=mesh, mesh_window_max=mesh, dist_km=dist, crop=np.where(xx < n / 2, 1, 5),
+                  valid=np.ones((n, n), bool), ref_age_days=age, s1=s1, days_after=3,
+                  spc_rc=np.array([[n // 2, n // 2]]))
+        return ev
+
+    cal = [scene(a, s, hail=False, n=120) for a in (5, 15, 30) for s in (0, 1) for _ in range(3)]
+    calib = {f"score_{d}": np.concatenate([c[f"score_{d}"].ravel() for c in cal]) for d in DETS}
+    calib["ref_age_days"] = np.concatenate([np.full(c["score_ndvi"].size, c["ref_age_days"]) for c in cal])
+    calib["s1"] = np.concatenate([np.full(c["score_ndvi"].size, c["s1"]) for c in cal])
+    events = [scene(a, s) for a in (5, 15, 30) for s in (0, 1) for _ in range(4)]
+    res = evaluate(events, calib, alphas=(0.1,), buffer_km=0.5, B=200)
+    mo, ma = res["alpha0.1/ndvi/mondrian"], res["alpha0.1/ndvi/marginal"]
+    gm = [v["alarm_rate"] for v in mo["control_by_group"].values()]
+    gma = [v["alarm_rate"] for v in ma["control_by_group"].values()]
+    assert max(abs(g - 0.1) for g in gm) < 0.02, gm
+    assert max(gma) - min(gma) > 0.1, gma
+    assert mo["mesh_25"][0] < mo["mesh_40"][0] < mo["mesh_60"][0], (mo["mesh_25"], mo["mesh_40"], mo["mesh_60"])
+    assert mo["auc"][0] > 0.6
+    print("selftest ok: control by group (Mondrian)", np.round(gm, 3), "| (marginal)", np.round(gma, 3),
+          "| swath by MESH", [round(mo[f"mesh_{b}"][0], 3) for b in (25, 40, 60)], "| AUC", round(mo["auc"][0], 3))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--events")
+    ap.add_argument("--calib")
+    ap.add_argument("--alphas", type=float, nargs="+", default=[0.1, 0.05])
+    ap.add_argument("--buffer-km", type=float, default=3.0)
+    ap.add_argument("--boot", type=int, default=1000)
+    ap.add_argument("--out")
+    ap.add_argument("--selftest", action="store_true")
+    a = ap.parse_args()
+    if a.selftest:
+        return selftest()
+    res = evaluate(load_events(a.events), dict(np.load(a.calib)), a.alphas, a.buffer_km, a.boot)
+    Path(a.out).parent.mkdir(parents=True, exist_ok=True)
+    json.dump(res, open(a.out, "w"), indent=1, default=float)
+    print("збережено", a.out)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
