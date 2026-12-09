@@ -150,30 +150,52 @@ def read_mesh(path, bbox):
     return v, lat[iy], lon[ix]
 
 
-def spc_reports(year, cache):
-    """Річний файл SPC (WCM) з градом: дата, координати, розмір у дюймах."""
+def spc_reports(year, cache, months=(5, 8)):
+    """Точкові звіти SPC про град за рік: дата, час (CST), координати, розмір у дюймах.
+    Спершу річний файл WCM (є з затримкою ~1 рік); якщо року в ньому немає - добові файли
+    climo/reports/YYMMDD_rpts_filtered_hail.csv за сезон (розмір у сотих дюйма, час HHMM CST)."""
     import csv
     import io
     import zipfile
     import requests
+    Path(cache).mkdir(parents=True, exist_ok=True)
     p = Path(cache) / f"spc_hail_{year}.csv"
     if not p.exists():
-        for name in (f"{year}_hail.csv", f"1955-{year}_hail.csv.zip", f"1955-{year + 1}_hail.csv.zip"):
-            r = requests.get(f"https://www.spc.noaa.gov/wcm/data/{name}", timeout=120)
-            if r.status_code == 200:
-                raw = zipfile.ZipFile(io.BytesIO(r.content)).read(zipfile.ZipFile(io.BytesIO(r.content)).namelist()[0]) \
-                    if name.endswith(".zip") else r.content
-                rows = [x for x in csv.DictReader(io.StringIO(raw.decode("latin-1"))) if x.get("yr") == str(year)]
-                with open(p, "w", newline="") as f:
-                    if rows:
-                        wr = csv.DictWriter(f, fieldnames=list(rows[0])); wr.writeheader(); wr.writerows(rows)
+        rows = []
+        for name in (f"1955-{year}_hail.csv.zip", f"1955-{year + 1}_hail.csv.zip", f"1955-{year + 2}_hail.csv.zip"):
+            r = requests.get(f"https://www.spc.noaa.gov/wcm/data/{name}", timeout=180)
+            if r.status_code != 200:
+                continue
+            z = zipfile.ZipFile(io.BytesIO(r.content))
+            raw = z.read(z.namelist()[0]).decode("latin-1")
+            rows = [{"date": f"{x['yr']}-{int(x['mo']):02d}-{int(x['dy']):02d}", "time": x.get("time", "0"),
+                     "lat": x["slat"], "lon": x["slon"], "size_in": x["mag"]}
+                    for x in csv.DictReader(io.StringIO(raw)) if x.get("yr") == str(year)]
+            if rows:
                 break
-        else:
-            return []
+        if not rows:  # року ще немає в річному файлі: добові звіти (уже в межах конвективної доби 12–12 UTC)
+            d = date(year, months[0], 1)
+            while d.month <= months[1] and d.year == year:
+                r = requests.get(f"https://www.spc.noaa.gov/climo/reports/{d.strftime('%y%m%d')}_rpts_filtered_hail.csv",
+                                 timeout=60)
+                if r.status_code == 200:
+                    for x in csv.DictReader(io.StringIO(r.text)):
+                        try:
+                            t = int(x["Time"])
+                        except (KeyError, ValueError):
+                            continue
+                        # звіт після півночі CST належить конвективній добі d, але календарно - d+1
+                        cal = d + timedelta(days=1) if t < 600 else d
+                        rows.append({"date": cal.isoformat(), "time": f"{t:04d}", "lat": x["Lat"], "lon": x["Lon"],
+                                     "size_in": float(x["Size"]) / 100})
+                d += timedelta(days=1)
+        with open(p, "w", newline="") as f:
+            wr = csv.DictWriter(f, fieldnames=["date", "time", "lat", "lon", "size_in"])
+            wr.writeheader(); wr.writerows(rows)
+        print(f"SPC {year}: звітів {len(rows)}", flush=True)
     with open(p) as f:
-        return [{"date": f"{x['yr']}-{int(x['mo']):02d}-{int(x['dy']):02d}", "time": x.get("time"),
-                 "lat": float(x["slat"]), "lon": float(x["slon"]), "size_in": float(x["mag"])}
-                for x in csv.DictReader(f)]
+        return [{"date": x["date"], "time": x["time"], "lat": float(x["lat"]), "lon": float(x["lon"]),
+                 "size_in": float(x["size_in"])} for x in csv.DictReader(f)]
 
 
 def _hhmm(t):
@@ -206,6 +228,7 @@ def main():
         done = {json.loads(l)["day"] for l in open(a.out)}
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     Path(a.rasters).mkdir(parents=True, exist_ok=True)
+    Path(a.cache).mkdir(parents=True, exist_ok=True)
     grids = {}
 
     def grid(d):
@@ -215,7 +238,7 @@ def main():
         return grids[d]
 
     for y in a.years:
-        spc = spc_reports(y, a.cache) if a.spc else []
+        spc = spc_reports(y, a.cache, tuple(a.months)) if a.spc else []
         d = date(y, a.months[0], 1)
         end = date(y, a.months[1] + 1, 1) - timedelta(days=1) if a.months[1] < 12 else date(y, 12, 31)
         while d <= end:
