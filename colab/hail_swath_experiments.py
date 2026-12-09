@@ -48,6 +48,10 @@ def run(cmd, cwd=None, check=True, retries=1):
 
 
 def commit_push(paths, message, remote):
+    paths = [p for p in paths if os.path.exists(os.path.join(REPO, p))]
+    if not paths:
+        print("немає файлів для коміту", flush=True)
+        return
     run("git add -f " + " ".join(paths), cwd=REPO)
     if run("git diff --cached --quiet", cwd=REPO, check=False) == 0:
         print("нічого нового комітити", flush=True)
