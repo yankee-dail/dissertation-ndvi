@@ -5,7 +5,9 @@
   check    - scripts/check_sources.py: які роки й джерела доступні (GPU не потрібен, кілька хвилин);
   catalog  - scripts/mrms_swaths.py: каталог смуг граду MESH >= 25 мм за травень–серпень обраних років
              + точкові звіти SPC (GPU не потрібен; ~2–4 год на 4 роки, переважно завантаження MESH);
-  (далі: train, predict, eval - з'являться після перших двох етапів).
+  cdl      - scripts/cdl_filter.py: частка кукурудзи й сої в кожній смузі >= 50 км² і в кільці 3–15 км навколо
+             за USDA CDL (CropScape); GPU не потрібен; ~1–3 год на 5 років, з продовженням;
+  (далі: train, predict, eval).
 
 ВИКОРИСТАННЯ в Colab:
     1. Клітинка:  import os; from google.colab import userdata
@@ -72,15 +74,15 @@ def checkout(remote):
 
 
 def main():
-    if len(sys.argv) < 2 or sys.argv[1] not in ("check", "catalog"):
-        sys.exit("Етап: check або catalog")
+    if len(sys.argv) < 2 or sys.argv[1] not in ("check", "catalog", "cdl"):
+        sys.exit("Етап: check, catalog або cdl")
     stage, extra = sys.argv[1], sys.argv[2:]
     token = (os.environ.get("GITHUB_TOKEN") or "").strip()
     if not token:
         sys.exit("GITHUB_TOKEN відсутній - встанови os.environ['GITHUB_TOKEN'] у клітинці ноутбука")
     remote = f"https://x-access-token:{token}@github.com/yankee-dail/dissertation-ndvi.git"
     checkout(remote)
-    for f in ("scripts/check_sources.py", "scripts/mrms_swaths.py", "scripts/mondrian.py"):
+    for f in ("scripts/check_sources.py", "scripts/mrms_swaths.py", "scripts/mondrian.py", "scripts/cdl_filter.py"):
         if not os.path.exists(f"{REPO}/{f}"):
             sys.exit(f"{f} немає в гілці {BASE} - спершу закоміть і запуш його з Mac")
     run(PIP)
@@ -99,6 +101,16 @@ def main():
             run(f"python scripts/mrms_swaths.py --years {y} --months 5 8 --spc --out {out} "
                 f"--rasters data/hail_swath/rasters --cache /content/mrms_cache", cwd=REPO, check=False)
             commit_push([out, "data/hail_swath/rasters"], f"hail-swath: MESH swath catalog {y}", remote)
+
+
+    if stage == "cdl":
+        run("python scripts/cdl_filter.py --selftest", cwd=REPO)
+        years = extra[extra.index("--years") + 1:] if "--years" in extra else ["2021", "2022", "2023", "2024", "2025"]
+        for y in years:
+            out = f"data/hail_swath/cdl_{y}.jsonl"
+            run(f"python scripts/cdl_filter.py --events data/hail_swath/events_{y}.jsonl --out {out} --workers 4",
+                cwd=REPO, check=False)
+            commit_push([out], f"hail-swath: CDL crop fractions {y}", remote)
 
 
 if __name__ == "__main__":
