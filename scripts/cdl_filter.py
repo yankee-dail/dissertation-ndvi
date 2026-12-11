@@ -65,14 +65,21 @@ def get_national(year, workdir):
         url, total = None, 0
         for u in (f"https://www.nass.usda.gov/sites/default/files/Research_and_Science/Cropland/Release/datasets/{name}",
                   f"https://www.nass.usda.gov/Research_and_Science/Cropland/Release/datasets/{name}"):
-            try:  # HEAD сервер NASS інколи не віддає: пробуємо GET без читання тіла
-                with requests.get(u, stream=True, timeout=120, headers=UA) as r:
-                    print(f"   {u}: HTTP {r.status_code}", flush=True)
-                    if r.status_code == 200:
-                        url, total = u, int(r.headers.get("Content-Length", 0))
-                        break
-            except Exception as e:  # noqa: BLE001
-                print(f"   {u}: {type(e).__name__}", flush=True)
+            for k in range(6):  # 5xx у NASS буває тимчасовим: до 6 спроб з паузою
+                try:  # HEAD сервер NASS інколи не віддає: пробуємо GET без читання тіла
+                    with requests.get(u, stream=True, timeout=120, headers=UA) as r:
+                        code = r.status_code
+                        print(f"   {u}: HTTP {code}", flush=True)
+                        if code == 200:
+                            url, total = u, int(r.headers.get("Content-Length", 0))
+                except Exception as e:  # noqa: BLE001
+                    code = type(e).__name__
+                    print(f"   {u}: {code}", flush=True)
+                if url or code == 404:
+                    break
+                time.sleep(30 * (k + 1))
+            if url:
+                break
         if url is None:
             continue
         for attempt in range(20):
