@@ -49,7 +49,7 @@ def fractions(cdl, swath_mask, ring_mask):
     return out
 
 
-RELEASE = "https://www.nass.usda.gov/Research_and_Science/Cropland/Release/datasets/"
+UA = {"User-Agent": "Mozilla/5.0 (research download; dissertation-ndvi)"}
 
 
 def get_national(year, workdir):
@@ -61,24 +61,33 @@ def get_national(year, workdir):
     if tifs:
         return tifs[0]
     for name in (f"{year}_30m_cdls.zip", f"{year}_10m_cdls.zip"):
-        url = RELEASE + name
         z = wd / name
-        head = requests.head(url, timeout=60, allow_redirects=True)
-        if head.status_code != 200:
-            print(f"   {name}: HTTP {head.status_code}", flush=True)
+        url, total = None, 0
+        for host in ("https://www.nass.usda.gov", "https://data.nass.usda.gov"):
+            u = f"{host}/Research_and_Science/Cropland/Release/datasets/{name}"
+            try:  # HEAD сервер NASS інколи не віддає: пробуємо GET без читання тіла
+                with requests.get(u, stream=True, timeout=120, headers=UA) as r:
+                    print(f"   {u}: HTTP {r.status_code}", flush=True)
+                    if r.status_code == 200:
+                        url, total = u, int(r.headers.get("Content-Length", 0))
+                        break
+            except Exception as e:  # noqa: BLE001
+                print(f"   {u}: {type(e).__name__}", flush=True)
+        if url is None:
             continue
-        total = int(head.headers.get("Content-Length", 0))
         for attempt in range(20):
             have = z.stat().st_size if z.exists() else 0
             if total and have >= total:
                 break
             try:
-                with requests.get(url, stream=True, timeout=120,
-                                  headers={"Range": f"bytes={have}-"} if have else {}) as r, open(z, "ab") as f:
+                hdr = dict(UA, **({"Range": f"bytes={have}-"} if have else {}))
+                with requests.get(url, stream=True, timeout=120, headers=hdr) as r, open(z, "ab") as f:
                     for chunk in r.iter_content(8 << 20):
                         f.write(chunk)
                         have += len(chunk)
                 print(f"   {name}: {have / 1e9:.2f} / {total / 1e9:.2f} ГБ", flush=True)
+                if not total:
+                    break
             except Exception as e:  # noqa: BLE001 - обрив з'єднання: продовжити з місця зупинки
                 print(f"   {name}: {type(e).__name__}, продовжую", flush=True)
                 time.sleep(15)
