@@ -7,6 +7,10 @@
              + точкові звіти SPC (GPU не потрібен; ~2–4 год на 4 роки, переважно завантаження MESH);
   cdl      - scripts/cdl_filter.py: частка кукурудзи й сої в кожній смузі >= 50 км² і в кільці 3–15 км навколо
              за USDA CDL (CropScape); GPU не потрібен; ~1–3 год на 5 років, з продовженням;
+  fetch_train - scripts/us_zones.py + scripts/fetch_s2_l2a.py: зони без граду для навчання (2021–2022),
+             вибору епохи і калібрування (2023), ряди Sentinel-2 L2A квітень–жовтень. Дані (кілька ГБ)
+             пишуться на Google Drive (DATA_ROOT), у репозиторій - лише план зон і manifest.json.
+             Перед запуском змонтуй Drive: from google.colab import drive; drive.mount('/content/drive');
   (далі: train, predict, eval).
 
 ВИКОРИСТАННЯ в Colab:
@@ -27,7 +31,8 @@ import time
 REPO = "/content/dissertation-ndvi"
 BRANCH = "hail-swath"
 BASE = "master"
-PIP = "pip install -q cfgrib eccodes xarray rasterio shapely pyproj scipy requests"
+PIP = "pip install -q cfgrib eccodes xarray rasterio shapely pyproj scipy requests mgrs"
+DATA_ROOT = os.environ.get("HAIL_DATA_ROOT", "/content/drive/MyDrive/dissertation_data/l2a_us")
 
 
 def mask(text):
@@ -74,15 +79,16 @@ def checkout(remote):
 
 
 def main():
-    if len(sys.argv) < 2 or sys.argv[1] not in ("check", "catalog", "cdl"):
-        sys.exit("Етап: check, catalog або cdl")
+    if len(sys.argv) < 2 or sys.argv[1] not in ("check", "catalog", "cdl", "fetch_train"):
+        sys.exit("Етап: check, catalog, cdl або fetch_train")
     stage, extra = sys.argv[1], sys.argv[2:]
     token = (os.environ.get("GITHUB_TOKEN") or "").strip()
     if not token:
         sys.exit("GITHUB_TOKEN відсутній - встанови os.environ['GITHUB_TOKEN'] у клітинці ноутбука")
     remote = f"https://x-access-token:{token}@github.com/yankee-dail/dissertation-ndvi.git"
     checkout(remote)
-    for f in ("scripts/check_sources.py", "scripts/mrms_swaths.py", "scripts/mondrian.py", "scripts/cdl_filter.py"):
+    for f in ("scripts/check_sources.py", "scripts/mrms_swaths.py", "scripts/mondrian.py", "scripts/cdl_filter.py",
+              "scripts/us_zones.py"):
         if not os.path.exists(f"{REPO}/{f}"):
             sys.exit(f"{f} немає в гілці {BASE} - спершу закоміть і запуш його з Mac")
     run(PIP)
@@ -111,6 +117,33 @@ def main():
             run(f"python scripts/cdl_filter.py --events data/hail_swath/events_{y}.jsonl --out {out} --workers 4",
                 cwd=REPO, check=False)
             commit_push([out], f"hail-swath: CDL crop fractions {y}", remote)
+
+    if stage == "fetch_train":
+        import json as _json
+        if not os.path.isdir("/content/drive/MyDrive") and DATA_ROOT.startswith("/content/drive"):
+            sys.exit("Google Drive не змонтовано: виконай у клітинці from google.colab import drive; "
+                     "drive.mount('/content/drive') і запусти знову")
+        os.makedirs(DATA_ROOT, exist_ok=True)
+        run("python scripts/us_zones.py --events " + " ".join(f"data/hail_swath/events_{y}.jsonl" for y in
+            range(2021, 2026)), cwd=REPO)
+        commit_push(["data/hail_swath/us_zones_plan.json", "configs/us_zones"], "hail-swath: US training zones", remote)
+        rows = _json.load(open(f"{REPO}/data/hail_swath/us_zones_plan.json"))
+        only = extra[extra.index("--only") + 1:] if "--only" in extra else None
+        for r in rows:
+            if only and r["region"] not in only:
+                continue
+            done = f"{DATA_ROOT}/{r['region']}/.done"
+            if os.path.exists(done):
+                print(f"{r['region']}: уже завантажено", flush=True)
+                continue
+            rc = run(f"python scripts/fetch_s2_l2a.py --zones {r['zones']} --grid {r['grid']} --year {r['year']} "
+                     f"--start {r['year']}-04-01 --end {r['year']}-10-31 --region {r['region']} --out {DATA_ROOT}",
+                     cwd=REPO, check=False)
+            if rc == 0:
+                open(done, "w").write("ok")
+                os.makedirs(f"{REPO}/data/hail_swath/manifests", exist_ok=True)
+                run(f"cp {DATA_ROOT}/{r['region']}/manifest.json data/hail_swath/manifests/{r['region']}.json", cwd=REPO)
+                commit_push([f"data/hail_swath/manifests/{r['region']}.json"], f"hail-swath: L2A {r['region']}", remote)
 
 
 if __name__ == "__main__":
