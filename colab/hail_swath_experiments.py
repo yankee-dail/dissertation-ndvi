@@ -11,7 +11,10 @@
              вибору епохи і калібрування (2023), ряди Sentinel-2 L2A квітень–жовтень. Дані (кілька ГБ)
              пишуться на Google Drive (DATA_ROOT), у репозиторій - лише план зон і manifest.json.
              Перед запуском змонтуй Drive: from google.colab import drive; drive.mount('/content/drive');
-  (далі: train, predict, eval).
+  train    - причинна залишкова U-Net (лише Sentinel-2) і σ-модель на зонах США, 5 запусків (насіння 0–4):
+             навчання - зони 2021–2022, вибір епохи - зона val, звіт - одна калібрувальна зона 2023.
+             Потрібен GPU (Runtime → T4 GPU) і змонтований Drive; ~15–25 хв на модель;
+  (далі: predict, eval).
 
 ВИКОРИСТАННЯ в Colab:
     1. Клітинка:  import os; from google.colab import userdata
@@ -79,8 +82,8 @@ def checkout(remote):
 
 
 def main():
-    if len(sys.argv) < 2 or sys.argv[1] not in ("check", "catalog", "cdl", "fetch_train"):
-        sys.exit("Етап: check, catalog, cdl або fetch_train")
+    if len(sys.argv) < 2 or sys.argv[1] not in ("check", "catalog", "cdl", "fetch_train", "train"):
+        sys.exit("Етап: check, catalog, cdl, fetch_train або train")
     stage, extra = sys.argv[1], sys.argv[2:]
     token = (os.environ.get("GITHUB_TOKEN") or "").strip()
     if not token:
@@ -144,6 +147,37 @@ def main():
                 os.makedirs(f"{REPO}/data/hail_swath/manifests", exist_ok=True)
                 run(f"cp {DATA_ROOT}/{r['region']}/manifest.json data/hail_swath/manifests/{r['region']}.json", cwd=REPO)
                 commit_push([f"data/hail_swath/manifests/{r['region']}.json"], f"hail-swath: L2A {r['region']}", remote)
+
+    if stage == "train":
+        import json as _json
+        import torch
+        if not torch.cuda.is_available():
+            print("УВАГА: GPU не знайдено - навчання на CPU буде в рази довшим (Runtime → Change runtime type → T4 GPU)",
+                  flush=True)
+        if not os.path.isdir(DATA_ROOT):
+            sys.exit(f"немає даних {DATA_ROOT}: змонтуй Drive і спершу виконай етап fetch_train")
+        rows = _json.load(open(f"{REPO}/data/hail_swath/us_zones_plan.json"))
+        tr = " ".join(f"--train-roi {r['region']}/zones/train" for r in rows if r["role"] == "train")
+        va = [f"{r['region']}/zones/val" for r in rows if r["role"] == "val"][0]
+        cal = [f"{r['region']}/zones/calib" for r in rows if r["role"] == "calib"]
+        # te - звіт про точність; uq - лише для власного звіту σ-моделі про покриття (на ваги не впливає:
+        # епоха обирається на va). Пороги детектора потім калібруються окремо на всіх зонах 2023.
+        te, uq = cal[0], cal[1]
+        common = (f"--root {DATA_ROOT} {tr} --img-size 128 --epochs 10 --samples-per-patch 8 "
+                  f"--near-mode prior --ref-select latest_clean")
+        seeds = extra[extra.index("--seeds") + 1:] if "--seeds" in extra else ["0", "1", "2", "3", "4"]
+        out = "results/hail_swath/models"
+        os.makedirs(f"{REPO}/{out}", exist_ok=True)
+        for sd in seeds:
+            s2 = f"{out}/step2_causal_seed{sd}"
+            if not os.path.exists(f"{REPO}/{s2}/model.pt"):
+                run(f"bash -o pipefail -c 'python scripts/train_step2.py {common} --val-roi {va} --test-roi {te} "
+                    f"--seed {sd} --out {s2} 2>&1 | tee {s2}.log'", cwd=REPO)
+            un = f"{out}/unc_causal_seed{sd}"
+            if not os.path.exists(f"{REPO}/{un}/model.pt"):
+                run(f"bash -o pipefail -c 'python scripts/train_step2_uncertainty.py {common} --calib-roi {uq} "
+                    f"--select-roi {va} --test-roi {te} --seed {sd} --out {un} 2>&1 | tee {un}.log'", cwd=REPO)
+            commit_push([s2, f"{s2}.log", un, f"{un}.log"], f"hail-swath: US causal models seed {sd}", remote)
 
 
 if __name__ == "__main__":
