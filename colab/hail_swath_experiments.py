@@ -159,7 +159,10 @@ def main():
         rows = _json.load(open(f"{REPO}/data/hail_swath/us_zones_plan.json"))
         tr = " ".join(f"--train-roi {r['region']}/zones/train" for r in rows if r["role"] == "train")
         va = [f"{r['region']}/zones/val" for r in rows if r["role"] == "val"][0]
-        te = [f"{r['region']}/zones/calib" for r in rows if r["role"] == "calib"][0]
+        cal = [f"{r['region']}/zones/calib" for r in rows if r["role"] == "calib"]
+        # te - звіт про точність; uq - лише для власного звіту σ-моделі про покриття (на ваги не впливає:
+        # епоха обирається на va). Пороги детектора потім калібруються окремо на всіх зонах 2023.
+        te, uq = cal[0], cal[1]
         common = (f"--root {DATA_ROOT} {tr} --img-size 128 --epochs 10 --samples-per-patch 8 "
                   f"--near-mode prior --ref-select latest_clean")
         seeds = extra[extra.index("--seeds") + 1:] if "--seeds" in extra else ["0", "1", "2", "3", "4"]
@@ -172,7 +175,7 @@ def main():
                     f"--seed {sd} --out {s2} 2>&1 | tee {s2}.log'", cwd=REPO)
             un = f"{out}/unc_causal_seed{sd}"
             if not os.path.exists(f"{REPO}/{un}/model.pt"):
-                run(f"bash -o pipefail -c 'python scripts/train_step2_uncertainty.py {common} --calib-roi {va} "
+                run(f"bash -o pipefail -c 'python scripts/train_step2_uncertainty.py {common} --calib-roi {uq} "
                     f"--select-roi {va} --test-roi {te} --seed {sd} --out {un} 2>&1 | tee {un}.log'", cwd=REPO)
             commit_push([s2, f"{s2}.log", un, f"{un}.log"], f"hail-swath: US causal models seed {sd}", remote)
 
