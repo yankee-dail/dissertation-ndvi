@@ -2,7 +2,7 @@
 """
 Крок 2b: частка кукурудзи й сої в кожній смузі граду за USDA Cropland Data Layer (30 м).
 
-CDL за рік береться ОДНИМ національним файлом USDA NASS (Release/datasets/<рік>_30m_cdls.zip, ~2 ГБ;
+CDL за рік береться ОДНИМ національним файлом USDA NASS (sites/default/files/Research_and_Science/Cropland/Release/datasets/<рік>_30m_cdls.zip, ~2 ГБ;
 для 2024+ спершу 30 м, якщо немає - 10 м) і читається вікнами під кожну смугу (секунди на смугу).
 Запасний режим --cropscape: запит на кожну смугу до сервісу CropScape (повільний, часто обривається).
 Для кожної смуги з каталогу (events_*.jsonl) площею >= --min-km2 запитується CDL її року на охоплення
@@ -63,8 +63,8 @@ def get_national(year, workdir):
     for name in (f"{year}_30m_cdls.zip", f"{year}_10m_cdls.zip"):
         z = wd / name
         url, total = None, 0
-        for host in ("https://www.nass.usda.gov", "https://data.nass.usda.gov"):
-            u = f"{host}/Research_and_Science/Cropland/Release/datasets/{name}"
+        for u in (f"https://www.nass.usda.gov/sites/default/files/Research_and_Science/Cropland/Release/datasets/{name}",
+                  f"https://www.nass.usda.gov/Research_and_Science/Cropland/Release/datasets/{name}"):
             try:  # HEAD сервер NASS інколи не віддає: пробуємо GET без читання тіла
                 with requests.get(u, stream=True, timeout=120, headers=UA) as r:
                     print(f"   {u}: HTTP {r.status_code}", flush=True)
