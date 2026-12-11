@@ -1,0 +1,230 @@
+[
+ {
+  "region": "us_IA_hamilton_2021",
+  "state": "IA",
+  "grid": "MGRS-15TVG",
+  "year": 2021,
+  "role": "train",
+  "zone": {
+   "train": {
+    "bbox": [
+     -93.852,
+     42.2677,
+     -93.548,
+     42.4923
+    ],
+    "n": 36
+   }
+  },
+  "zones": "configs/us_zones/us_IA_hamilton_2021.json"
+ },
+ {
+  "region": "us_NE_gage_2021",
+  "state": "NE",
+  "grid": "MGRS-14TPK",
+  "year": 2021,
+  "role": "train",
+  "zone": {
+   "train": {
+    "bbox": [
+     -96.8371,
+     40.1477,
+     -96.5429,
+     40.3723
+    ],
+    "n": 36
+   }
+  },
+  "zones": "configs/us_zones/us_NE_gage_2021.json"
+ },
+ {
+  "region": "us_MN_faribault_2021",
+  "state": "MN",
+  "grid": "MGRS-15TVJ",
+  "year": 2021,
+  "role": "train",
+  "zone": {
+   "train": {
+    "bbox": [
+     -94.1052,
+     43.5577,
+     -93.7948,
+     43.7823
+    ],
+    "n": 36
+   }
+  },
+  "zones": "configs/us_zones/us_MN_faribault_2021.json"
+ },
+ {
+  "region": "us_SD_brookings_2021",
+  "state": "SD",
+  "grid": "MGRS-14TPQ",
+  "year": 2021,
+  "role": "train",
+  "zone": {
+   "train": {
+    "bbox": [
+     -96.9471,
+     44.2577,
+     -96.6329,
+     44.4823
+    ],
+    "n": 36
+   }
+  },
+  "zones": "configs/us_zones/us_SD_brookings_2021.json"
+ },
+ {
+  "region": "us_IA_blackhawk_2022",
+  "state": "IA",
+  "grid": "MGRS-15TWH",
+  "year": 2022,
+  "role": "train",
+  "zone": {
+   "train": {
+    "bbox": [
+     -92.4722,
+     42.3577,
+     -92.1678,
+     42.5823
+    ],
+    "n": 36
+   }
+  },
+  "zones": "configs/us_zones/us_IA_blackhawk_2022.json"
+ },
+ {
+  "region": "us_IA_kossuth_2022",
+  "state": "IA",
+  "grid": "MGRS-15TVH",
+  "year": 2022,
+  "role": "train",
+  "zone": {
+   "train": {
+    "bbox": [
+     -94.354,
+     43.0877,
+     -94.046,
+     43.3123
+    ],
+    "n": 36
+   }
+  },
+  "zones": "configs/us_zones/us_IA_kossuth_2022.json"
+ },
+ {
+  "region": "us_IA_carroll_2022",
+  "state": "IA",
+  "grid": "MGRS-15TUG",
+  "year": 2022,
+  "role": "train",
+  "zone": {
+   "train": {
+    "bbox": [
+     -95.0112,
+     41.9277,
+     -94.7088,
+     42.1523
+    ],
+    "n": 36
+   }
+  },
+  "zones": "configs/us_zones/us_IA_carroll_2022.json"
+ },
+ {
+  "region": "us_IA_grundy_2021",
+  "state": "IA",
+  "grid": "MGRS-15TWG",
+  "year": 2021,
+  "role": "val",
+  "zone": {
+   "val": {
+    "bbox": [
+     -92.9421,
+     42.2877,
+     -92.6379,
+     42.5123
+    ],
+    "n": 36
+   }
+  },
+  "zones": "configs/us_zones/us_IA_grundy_2021.json"
+ },
+ {
+  "region": "us_IA_hamilton_2023",
+  "state": "IA",
+  "grid": "MGRS-15TVG",
+  "year": 2023,
+  "role": "calib",
+  "zone": {
+   "calib": {
+    "bbox": [
+     -93.852,
+     42.2677,
+     -93.548,
+     42.4923
+    ],
+    "n": 36
+   }
+  },
+  "zones": "configs/us_zones/us_IA_hamilton_2023.json"
+ },
+ {
+  "region": "us_NE_hall_2023",
+  "state": "NE",
+  "grid": "MGRS-14TNL",
+  "year": 2023,
+  "role": "calib",
+  "zone": {
+   "calib": {
+    "bbox": [
+     -98.6485,
+     40.7577,
+     -98.3515,
+     40.9823
+    ],
+    "n": 36
+   }
+  },
+  "zones": "configs/us_zones/us_NE_hall_2023.json"
+ },
+ {
+  "region": "us_MN_redwood_2023",
+  "state": "MN",
+  "grid": "MGRS-15TUK",
+  "year": 2023,
+  "role": "calib",
+  "zone": {
+   "calib": {
+    "bbox": [
+     -95.4072,
+     44.2877,
+     -95.0928,
+     44.5123
+    ],
+    "n": 36
+   }
+  },
+  "zones": "configs/us_zones/us_MN_redwood_2023.json"
+ },
+ {
+  "region": "us_ND_cass_2023",
+  "state": "ND",
+  "grid": "MGRS-14TPS",
+  "year": 2023,
+  "role": "calib",
+  "zone": {
+   "calib": {
+    "bbox": [
+     -97.4144,
+     46.8177,
+     -97.0856,
+     47.0423
+    ],
+    "n": 36
+   }
+  },
+  "zones": "configs/us_zones/us_ND_cass_2023.json"
+ }
+]
