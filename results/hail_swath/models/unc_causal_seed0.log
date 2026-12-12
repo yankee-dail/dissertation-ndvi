@@ -1,0 +1,48 @@
+Пристрій: cuda
+Train ROI:
+  us_IA_hamilton_2021/zones/train: 36 патчів x 8 дат (+causal_near)
+  us_NE_gage_2021/zones/train: 36 патчів x 8 дат (+causal_near)
+  us_MN_faribault_2021/zones/train: 36 патчів x 8 дат (+causal_near)
+  us_SD_brookings_2021/zones/train: 36 патчів x 8 дат (+causal_near)
+  us_IA_blackhawk_2022/zones/train: 36 патчів x 8 дат (+causal_near)
+  us_IA_kossuth_2022/zones/train: 36 патчів x 8 дат (+causal_near)
+  us_IA_carroll_2022/zones/train: 36 патчів x 8 дат (+causal_near)
+Calib ROI (для підбору q, окрема локація):
+  us_NE_hall_2023/zones/calib: 36 патчів x 8 дат (+causal_near)
+Test ROI (для звіту про покриття, окрема локація):
+  us_IA_hamilton_2023/zones/calib: 36 патчів x 8 дат (+causal_near)
+Select ROI (лише вибір епохи):
+  us_IA_grundy_2021/zones/val: 36 патчів x 8 дат (+causal_near)
+Разом: train=2016, calib=288, test=288
+epoch 1/10  train_NLL=-0.9751  calib_NLL=-1.1617  (найкращий дотепер)
+epoch 2/10  train_NLL=-1.4887  calib_NLL=-1.2828  (найкращий дотепер)
+epoch 3/10  train_NLL=-1.5360  calib_NLL=-1.1473
+epoch 4/10  train_NLL=-1.5433  calib_NLL=-1.2368
+epoch 5/10  train_NLL=-1.5829  calib_NLL=-1.2818
+epoch 6/10  train_NLL=-1.5833  calib_NLL=-1.3360  (найкращий дотепер)
+epoch 7/10  train_NLL=-1.5863  calib_NLL=-1.2496
+epoch 8/10  train_NLL=-1.6027  calib_NLL=-1.3814  (найкращий дотепер)
+epoch 9/10  train_NLL=-1.6157  calib_NLL=-0.9642
+epoch 10/10  train_NLL=-1.6326  calib_NLL=-1.3739
+
+Конформний множник q (рівень 90%): 0.925 (з 60236436 піксель-каналів calib-набору)
+
+# Метод 2 (прототип): гетероскедастична голова + конформне калібрування
+
+Train ROI: us_IA_hamilton_2021/zones/train, us_NE_gage_2021/zones/train, us_MN_faribault_2021/zones/train, us_SD_brookings_2021/zones/train, us_IA_blackhawk_2022/zones/train, us_IA_kossuth_2022/zones/train, us_IA_carroll_2022/zones/train (2016 патчів).
+Calib ROI: us_NE_hall_2023/zones/calib (288 патчів) - лише для підбору q.
+Test ROI: us_IA_hamilton_2023/zones/calib (288 патчів) - лише для звіту про покриття.
+Усі три - різні географічні локації. Найкраща епоха за NLL на us_IA_grundy_2021/zones/val: 8.
+
+Номінальне покриття: 90%. Конформний множник q = 0.925.
+**Фактичне покриття на test ROI: 89.2%** (ціль: 90%). Середня ширина інтервалу: 0.1165 (у шкалі [0,1] відбиття).
+Покриття, ширина, RMSE/MAE/SAM рахувались лише по пікселях цілі з хмарністю < 0.2 (60054644/61341696 = 97.9% пікселів test-набору; SSIM - без маски). Калібрування (підбір q) також рахувалось лише по чистих пікселях calib-набору.
+
+- μ-прогноз моделі: RMSE 0.0393±0.0187  MAE 0.0283±0.0143  SSIM 0.7908±0.1235  SAM 5.20±2.53°
+- Базовий рівень (y_ref): RMSE 0.0397±0.0224  MAE 0.0284±0.0167  SSIM 0.8273±0.1364  SAM 4.38±2.91°
+
+Інтерпретація: якщо фактичне покриття помітно нижче номінального - модель переоцінює свою впевненість (σ занижена) і калібрування потрібно посилити (більший q або перетренування голови невизначеності); якщо значно вище - інтервали завширокі (неінформативні), калібрування занадто консервативне.
+
+Застереження: calib/test ROI - по одній локації кожен (не per-страта: культура/фаза/рельєф, як того вимагає методологія концепції), тож покриття - це грубий прототип гарантії, не дисертаційний результат. Потрібно більше ROI на страту й блокове калібрування з відстанню між блоками більшою за радіус варіограми.
+
+Збережено: results/hail_swath/models/unc_causal_seed0/report.md, results/hail_swath/models/unc_causal_seed0/model.pt
