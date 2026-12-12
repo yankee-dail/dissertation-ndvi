@@ -23,9 +23,12 @@
     за діб після граду, за кільцями відстані від межі смуги (−5 … +10 км);
   * ROC AUC смуга проти контролю для кожної події (без порогу), медіана за подіями;
   * СТІЙКІСТЬ до зсуву смуги: та сама чутливість для смуги, зсунутої на 2 км (середнє 4 напрямків);
-  * ТОЧКА ПРОТИ СМУГИ: схема ESWD (вікно 7,7 км навколо звіту SPC проти 8 вікон за 18 км)
-    і схема смуги на тих самих подіях. Сітка події мусить охоплювати ±22 км навколо кожного звіту,
-    інакше вікна контролю не вміщуються і звіт пропускається (NaN).
+  * ТОЧКА ПРОТИ СМУГИ: схема ESWD (вікно 7,7 км навколо звіту SPC проти 8 вікон на відстані
+    --point-off-km, типово 9 км - стільки вміщує сітка події з кільцем 8 км; у монографії було 18 км)
+    і схема смуги на тих самих подіях. Вікно, що не вміщується в сітку, пропускається.
+Оцінки можуть мати вісь запусків моделі (S, H, W): пороги калібруються для кожного запуску окремо,
+метрики події усереднюються за запусками, ДІ - бутстреп за подіями. Події, де опорний знімок
+не раніше доби граду (ref_before_event = False), не оцінюються.
 95 % ДІ - бутстреп за подіями (перевибірка подій, пороги фіксовані).
 
     python scripts/hail_swath_eval.py --events data/hail_swath/pred --calib data/hail_swath/calib.npz \
@@ -37,7 +40,11 @@ import json
 import sys
 from pathlib import Path
 
+import warnings
+
 import numpy as np
+
+warnings.filterwarnings("ignore", category=RuntimeWarning)
 
 sys.path.insert(0, str(Path(__file__).parent))
 from mondrian import Thresholds, group_keys
@@ -53,10 +60,14 @@ def age_bin(age):
     return np.digitize(np.asarray(age, float), AGE_BINS[1:-1], right=True)
 
 
-def keys_for(age, s1, shape=None):
+def keys_for(age, s1, shape=None, month=None):
+    """Група: бін давності опорного знімка | Sentinel-1 (1, 0, −1 невідомо) [| місяць]."""
     a = age_bin(age if shape is None else np.broadcast_to(age, shape))
     s = np.broadcast_to(np.asarray(s1, int), a.shape)
-    return group_keys(a.ravel(), s.ravel()).reshape(a.shape)
+    cols = [a.ravel(), s.ravel()]
+    if month is not None:
+        cols.append(np.broadcast_to(np.asarray(month, int), a.shape).ravel())
+    return group_keys(*cols).reshape(a.shape)
 
 
 def window_means(alarm, valid, centre_rc, half_px):
@@ -79,9 +90,12 @@ def _shift(a, dy, dx, fill):
     return out
 
 
-def per_event(ev, th, det, mode, buffer_km, shift_px=None):
-    s, valid = ev[f"score_{det}"], ev["valid"].astype(bool)
-    keys = keys_for(ev["ref_age_days"], ev["s1"], s.shape)
+def per_event(ev, th, det, mode, buffer_km, shift_px=None, point_off_km=9.0):
+    s = np.asarray(ev[f"score_{det}"], np.float32)
+    valid = ev["valid"].astype(bool) & np.isfinite(s)
+    s = np.where(np.isfinite(s), s, -np.inf)
+    px_km = float(ev.get("px_km", PX_KM))
+    keys = keys_for(ev["ref_age_days"], ev["s1"], s.shape, ev.get("month"))
     alarm = th[det].alarm(s, keys, mode) & valid
     dist, mesh = ev["dist_km"], ev["mesh"]
     if shift_px:  # зсув смуги (dy, dx) у пікселях без загортання країв: звільнене місце - «далеко від смуги»
@@ -111,7 +125,7 @@ def per_event(ev, th, det, mode, buffer_km, shift_px=None):
     else:
         out["auc"] = np.nan
     # точка проти смуги: схема ESWD навколо кожного звіту SPC
-    half = int(round(3.85 / PX_KM)); off = int(round(18 / PX_KM))
+    half = int(round(3.85 / px_km)); off = int(round(point_off_km / px_km))
     pts = []
     for r, c in np.asarray(ev.get("spc_rc", np.zeros((0, 2))), int):
         e = window_means(alarm, valid, (r, c), half)
@@ -135,26 +149,62 @@ def boot_ci(x, B=1000, seed=0):
     return [float(x.mean()), float(np.percentile(m, 2.5)), float(np.percentile(m, 97.5)), len(x)]
 
 
-def evaluate(events, calib, alphas=(0.1, 0.05), buffer_km=3.0, B=1000):
-    res = {}
+def _seed_view(ev, k):
+    v = dict(ev)
+    for d in DETS:
+        a = np.asarray(ev[f"score_{d}"], np.float32)
+        v[f"score_{d}"] = a[k] if a.ndim == 3 else a
+    return v
+
+
+def evaluate(events, calib, alphas=(0.1, 0.05), buffer_km=3.0, B=1000, point_off_km=9.0, use_month=True):
+    events = [e for e in events if bool(e.get("ref_before_event", True))]
+    c0 = np.asarray(calib["score_ndvi"])
+    n_seeds = c0.shape[0] if c0.ndim == 2 else 1
+    month = calib.get("month") if use_month else None
+    res = {"n_events": len(events), "n_seeds": n_seeds}
     for alpha in alphas:
-        th = {d: Thresholds(alpha=alpha).fit(calib[f"score_{d}"], keys_for(calib["ref_age_days"], calib["s1"]))
-              for d in DETS}
+        th_seed = []
+        for k in range(n_seeds):
+            th = {}
+            for d in DETS:
+                sc = np.asarray(calib[f"score_{d}"], np.float32)
+                sc = sc[k] if sc.ndim == 2 else sc
+                ok = np.isfinite(sc)
+                keys = keys_for(np.asarray(calib["ref_age_days"])[ok], np.asarray(calib["s1"])[ok],
+                                month=None if month is None else np.asarray(month)[ok])
+                th[d] = Thresholds(alpha=alpha).fit(sc[ok], keys)
+            th_seed.append(th)
         for det in DETS:
             for mode in ("marginal", "mondrian"):
-                rows = [per_event(ev, th, det, mode, buffer_km) for ev in events]
-                k = int(round(2 / PX_KM))  # 2 км на північ, південь, схід, захід; середнє чотирьох зсувів
-                shifted = [np.nanmean([per_event(ev, th, det, mode, buffer_km, shift_px=sh)["swath"]
-                                       for sh in ((k, 0), (-k, 0), (0, k), (0, -k))]) for ev in events]
-                agg = {k: boot_ci([r[k] for r in rows], B) for k in rows[0] if k not in ("keys_control",)}
-                agg["swath_shift2km"] = boot_ci(shifted, B)
-                # валідність за групами: сумарно по всіх подіях
+                per_seed, shifted_seed = [], []
+                for k in range(n_seeds):
+                    evs = [_seed_view(ev, k) for ev in events]
+                    if not use_month:
+                        for e in evs:
+                            e.pop("month", None)
+                    per_seed.append([per_event(e, th_seed[k], det, mode, buffer_km, point_off_km=point_off_km)
+                                     for e in evs])
+                    px = [float(e.get("px_km", PX_KM)) for e in evs]
+                    shifted_seed.append([np.nanmean([per_event(e, th_seed[k], det, mode, buffer_km,
+                                                               shift_px=sh, point_off_km=point_off_km)["swath"]
+                                                     for sh in ((int(round(2 / p)), 0), (-int(round(2 / p)), 0),
+                                                                (0, int(round(2 / p))), (0, -int(round(2 / p))))])
+                                         for e, p in zip(evs, px)])
+                keys_metric = [k for k in per_seed[0][0] if k != "keys_control"]
+                rows = [{m: np.nanmean([per_seed[k][i][m] for k in range(n_seeds)]) for m in keys_metric}
+                        for i in range(len(events))]
+                agg = {m: boot_ci([r[m] for r in rows], B) for m in keys_metric}
+                agg["swath_shift2km"] = boot_ci(np.nanmean(np.array(shifted_seed, float), axis=0), B)
+                agg["by_seed_control"] = [float(np.nanmean([r["control"] for r in per_seed[k]])) for k in range(n_seeds)]
+                agg["by_seed_swath"] = [float(np.nanmean([r["swath"] for r in per_seed[k]])) for k in range(n_seeds)]
                 tot = {}
-                for r in rows:
-                    for k, (n_al, n) in r["keys_control"].items():
-                        t = tot.setdefault(k, [0, 0]); t[0] += n_al; t[1] += n
-                agg["control_by_group"] = {k: {"alarm_rate": a / n if n else np.nan, "n": n} for k, (a, n) in tot.items()}
-                agg["thresholds"] = th[det].table()
+                for k in range(n_seeds):
+                    for r in per_seed[k]:
+                        for g, (n_al, n) in r["keys_control"].items():
+                            t = tot.setdefault(g, [0, 0]); t[0] += n_al; t[1] += n
+                agg["control_by_group"] = {g: {"alarm_rate": a / n if n else np.nan, "n": n} for g, (a, n) in tot.items()}
+                agg["thresholds_seed0"] = th_seed[0][det].table()
                 res[f"alpha{alpha}/{det}/{mode}"] = agg
     return res
 
@@ -187,8 +237,14 @@ def selftest():
     calib["ref_age_days"] = np.concatenate([np.full(c["score_ndvi"].size, c["ref_age_days"]) for c in cal])
     calib["s1"] = np.concatenate([np.full(c["score_ndvi"].size, c["s1"]) for c in cal])
     events = [scene(a, s) for a in (5, 15, 30) for s in (0, 1) for _ in range(4)]
-    res = evaluate(events, calib, alphas=(0.1,), buffer_km=0.5, B=200)
+    res = evaluate(events, calib, alphas=(0.1,), buffer_km=0.5, B=200, use_month=False)
     mo, ma = res["alpha0.1/ndvi/mondrian"], res["alpha0.1/ndvi/marginal"]
+    # те саме з віссю запусків (2 однакові запуски) і місяцем у ключах
+    ev2 = [dict(e, **{f"score_{d}": np.stack([e[f"score_{d}"]] * 2) for d in DETS}, month=7) for e in events[:6]]
+    cal2 = dict(calib, **{f"score_{d}": np.stack([calib[f"score_{d}"]] * 2) for d in DETS},
+                month=np.full(calib["s1"].shape, 7))
+    r2 = evaluate(ev2, cal2, alphas=(0.1,), buffer_km=0.5, B=50)
+    assert r2["n_seeds"] == 2 and abs(r2["alpha0.1/ndvi/mondrian"]["control"][0] - 0.1) < 0.03, r2["alpha0.1/ndvi/mondrian"]["control"]
     gm = [v["alarm_rate"] for v in mo["control_by_group"].values()]
     gma = [v["alarm_rate"] for v in ma["control_by_group"].values()]
     assert max(abs(g - 0.1) for g in gm) < 0.02, gm
@@ -205,13 +261,16 @@ def main():
     ap.add_argument("--calib")
     ap.add_argument("--alphas", type=float, nargs="+", default=[0.1, 0.05])
     ap.add_argument("--buffer-km", type=float, default=3.0)
+    ap.add_argument("--point-off-km", type=float, default=9.0)
+    ap.add_argument("--no-month", action="store_true", help="групи без місяця (лише давність × Sentinel-1)")
     ap.add_argument("--boot", type=int, default=1000)
     ap.add_argument("--out")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args()
     if a.selftest:
         return selftest()
-    res = evaluate(load_events(a.events), dict(np.load(a.calib)), a.alphas, a.buffer_km, a.boot)
+    res = evaluate(load_events(a.events), dict(np.load(a.calib)), a.alphas, a.buffer_km, a.boot,
+                   a.point_off_km, not a.no_month)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     json.dump(res, open(a.out, "w"), indent=1, default=float)
     print("збережено", a.out)
