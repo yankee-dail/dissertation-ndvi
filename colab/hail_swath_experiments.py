@@ -14,7 +14,12 @@
   train    - причинна залишкова U-Net (лише Sentinel-2) і σ-модель на зонах США, 5 запусків (насіння 0–4):
              навчання - зони 2021–2022, вибір епохи - зона val, звіт - одна калібрувальна зона 2023.
              Потрібен GPU (Runtime → T4 GPU) і змонтований Drive; ~15–25 хв на модель;
-  (далі: predict, eval).
+  calib    - оцінки детектора на 4 калібрувальних зонах 2023 (без граду) → $DATA/pred/calib.npz (Drive);
+             CPU/GPU, ~30–60 хв;
+  predict  - прогноз і оцінки для смуг 2024–2025 (кукурудза й соя >= 30 %) → $DATA/pred/<id>.npz (Drive) і
+             data/hail_swath/pred_log/per_event_<shard>.jsonl (git). Довго (~1–2 хв на смугу): можна ділити
+             на частини --shard K --n-shards N у кількох ноутбуках; повторний запуск продовжує;
+  eval     - hail_swath_eval.py → results/hail_swath/summary.json (git); CPU, хвилини.
 
 ВИКОРИСТАННЯ в Colab:
     1. Клітинка:  import os; from google.colab import userdata
@@ -82,8 +87,8 @@ def checkout(remote):
 
 
 def main():
-    if len(sys.argv) < 2 or sys.argv[1] not in ("check", "catalog", "cdl", "fetch_train", "train"):
-        sys.exit("Етап: check, catalog, cdl, fetch_train або train")
+    if len(sys.argv) < 2 or sys.argv[1] not in ("check", "catalog", "cdl", "fetch_train", "train", "calib", "predict", "eval"):
+        sys.exit("Етап: check, catalog, cdl, fetch_train, train, calib, predict або eval")
     stage, extra = sys.argv[1], sys.argv[2:]
     token = (os.environ.get("GITHUB_TOKEN") or "").strip()
     if not token:
@@ -91,7 +96,7 @@ def main():
     remote = f"https://x-access-token:{token}@github.com/yankee-dail/dissertation-ndvi.git"
     checkout(remote)
     for f in ("scripts/check_sources.py", "scripts/mrms_swaths.py", "scripts/mondrian.py", "scripts/cdl_filter.py",
-              "scripts/us_zones.py"):
+              "scripts/us_zones.py", "scripts/hail_swath_predict.py", "scripts/hail_swath_eval.py"):
         if not os.path.exists(f"{REPO}/{f}"):
             sys.exit(f"{f} немає в гілці {BASE} - спершу закоміть і запуш його з Mac")
     run(PIP)
@@ -178,6 +183,41 @@ def main():
                 run(f"bash -o pipefail -c 'python scripts/train_step2_uncertainty.py {common} --calib-roi {uq} "
                     f"--select-roi {va} --test-roi {te} --seed {sd} --out {un} 2>&1 | tee {un}.log'", cwd=REPO)
             commit_push([s2, f"{s2}.log", un, f"{un}.log"], f"hail-swath: US causal models seed {sd}", remote)
+
+    if stage in ("calib", "predict", "eval"):
+        pred = os.path.join(os.path.dirname(DATA_ROOT), "pred")
+        os.makedirs(pred, exist_ok=True)
+        seeds = [sd for sd in "01234" if os.path.exists(f"{REPO}/results/hail_swath/models/unc_causal_seed{sd}/model.pt")]
+        if not seeds:
+            sys.exit("немає навчених моделей - спершу етап train")
+        sd = " ".join(seeds)
+        run("python scripts/hail_swath_predict.py --selftest", cwd=REPO)
+    if stage == "calib":
+        run(f"python scripts/hail_swath_predict.py --mode calib --seeds {sd} --zones-root {DATA_ROOT} --out {pred}",
+            cwd=REPO)
+    if stage == "predict":
+        shard = extra[extra.index("--shard") + 1] if "--shard" in extra else "0"
+        nsh = extra[extra.index("--n-shards") + 1] if "--n-shards" in extra else "1"
+        log_dir = f"{REPO}/data/hail_swath/pred_log"
+        os.makedirs(log_dir, exist_ok=True)
+        rc = run(f"python scripts/hail_swath_predict.py --mode events --seeds {sd} --zones-root {DATA_ROOT} "
+                 f"--out {pred}/shard{shard} --shard {shard} --n-shards {nsh}", cwd=REPO, check=False)
+        run(f"cp {pred}/shard{shard}/per_event.jsonl data/hail_swath/pred_log/per_event_{shard}.jsonl", cwd=REPO,
+            check=False)
+        commit_push([f"data/hail_swath/pred_log/per_event_{shard}.jsonl"], f"hail-swath: predict shard {shard}", remote)
+        if rc:
+            sys.exit("predict зупинився з помилкою - запусти ту саму команду ще раз, готові смуги буде пропущено")
+    if stage == "eval":
+        import glob
+        tmp = "/content/pred_all"
+        os.makedirs(tmp, exist_ok=True)
+        for f in glob.glob(f"{pred}/shard*/*.npz"):
+            dst = os.path.join(tmp, os.path.basename(f))
+            if not os.path.exists(dst):
+                os.symlink(f, dst)
+        run(f"python scripts/hail_swath_eval.py --events {tmp} --calib {pred}/calib.npz "
+            f"--out results/hail_swath/summary.json", cwd=REPO)
+        commit_push(["results/hail_swath/summary.json"], "hail-swath: evaluation summary", remote)
 
 
 if __name__ == "__main__":
