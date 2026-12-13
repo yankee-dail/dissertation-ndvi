@@ -127,6 +127,12 @@ def per_event(ev, th, det, mode, buffer_km, shift_px=None, point_off_km=9.0, lig
     for name, code in (("corn", 1), ("soy", 5)):
         m = sw & (ev["crop"] == code)
         out[f"crop_{name}"] = float(alarm[m].mean()) if m.sum() >= 50 else np.nan
+    # контраст усередині події: смуга (і її найсильніша частина) мінус поле за 5–10 км від смуги;
+    # зсув рівня тривог між роками й районами однаково зачіпає обидві частини й скорочується
+    far = out["ring_5_10"]
+    out["swath_minus_far"] = out["swath"] - far
+    for lo, _ in MESH_BINS:
+        out[f"mesh_{lo}_minus_far"] = out[f"mesh_{lo}"] - far
     # ROC AUC смуга проти контролю (Манн–Вітні), без порогу
     a, b = s[sw], s[ctrl]
     if len(a) >= 100 and len(b) >= 100:
@@ -213,6 +219,12 @@ def evaluate(events, calib, alphas=(0.1, 0.05), buffer_km=3.0, B=1000, point_off
                 rows = [{m: np.nanmean([per_seed[k][i][m] for k in range(n_seeds)]) for m in keys_metric}
                         for i in range(len(events))]
                 agg = {m: boot_ci([r[m] for r in rows], B) for m in keys_metric}
+                if alpha == alphas[0]:  # рядки подій (середнє за запусками) для тестів тренду й розбивок за роками
+                    agg["per_event"] = [dict(id=str(e.get("_id", i)), mesh_max=float(np.nanmax(e["mesh"])),
+                                             days_after=float(e.get("days_after", np.nan)),
+                                             **{m: (None if not np.isfinite(r[m]) else round(float(r[m]), 5))
+                                                for m in keys_metric})
+                                        for i, (e, r) in enumerate(zip(events, rows))]
                 agg["swath_shift2km"] = boot_ci(np.nanmean(np.array(shifted_seed, float), axis=0), B)
                 agg["by_seed_control"] = [float(np.nanmean([r["control"] for r in per_seed[k]])) for k in range(n_seeds)]
                 agg["by_seed_swath"] = [float(np.nanmean([r["swath"] for r in per_seed[k]])) for k in range(n_seeds)]
@@ -233,7 +245,9 @@ def load_events(folder):
     paths = sorted(Path(folder).glob("*.npz"))
     out = []
     for i, p in enumerate(paths):
-        out.append(dict(np.load(p, allow_pickle=True)))
+        e = dict(np.load(p, allow_pickle=True))
+        e["_id"] = p.stem
+        out.append(e)
         if (i + 1) % 100 == 0 or i + 1 == len(paths):
             print(f"прочитано подій: {i + 1}/{len(paths)}", flush=True)
     return out
@@ -290,12 +304,18 @@ def main():
     ap.add_argument("--point-off-km", type=float, default=9.0)
     ap.add_argument("--no-month", action="store_true", help="групи без місяця (лише давність × Sentinel-1)")
     ap.add_argument("--boot", type=int, default=1000)
+    ap.add_argument("--years", type=int, nargs="+", default=None,
+                    help="лише події цих років (за першими 4 цифрами назви файлу події)")
     ap.add_argument("--out")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args()
     if a.selftest:
         return selftest()
-    res = evaluate(load_events(a.events), dict(np.load(a.calib)), a.alphas, a.buffer_km, a.boot,
+    evs = load_events(a.events)
+    if a.years:
+        evs = [e for e in evs if str(e["_id"])[:4].isdigit() and int(str(e["_id"])[:4]) in a.years]
+        print("подій за роками", a.years, ":", len(evs), flush=True)
+    res = evaluate(evs, dict(np.load(a.calib)), a.alphas, a.buffer_km, a.boot,
                    a.point_off_km, not a.no_month)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     json.dump(res, open(a.out, "w"), indent=1, default=float)
