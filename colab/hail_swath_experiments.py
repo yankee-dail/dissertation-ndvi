@@ -20,6 +20,7 @@
              data/hail_swath/pred_log/per_event_<shard>.jsonl (git). Довго (~1–2 хв на смугу): можна ділити
              на частини --shard K --n-shards N у кількох ноутбуках; повторний запуск продовжує;
   eval     - hail_swath_eval.py → results/hail_swath/summary.json (git); CPU, хвилини.
+  predict/eval з --set ext - смуги 2021–2023 у pred_ext → summary_ext.json (розширений набір, окремо від тесту).
 
 ВИКОРИСТАННЯ в Colab:
     1. Клітинка:  import os; from google.colab import userdata
@@ -195,29 +196,38 @@ def main():
     if stage == "calib":
         run(f"python scripts/hail_swath_predict.py --mode calib --seeds {sd} --zones-root {DATA_ROOT} --out {pred}",
             cwd=REPO)
+    # --set main: тест 2024–2025 (основний); --set ext: смуги 2021–2023 (розширений набір для доза–відповідь,
+    # окремо від основного: 2021–2022 - роки навчання, 2023 - рік калібрування, зони без граду ≥ 5 км від смуг)
+    sset = extra[extra.index("--set") + 1] if "--set" in extra else "main"
+    if sset not in ("main", "ext"):
+        sys.exit("--set main або --set ext")
+    pred_set = pred if sset == "main" else f"{pred}_ext"
+    years_set = "2024 2025" if sset == "main" else "2021 2022 2023"
+    sfx = "" if sset == "main" else "_ext"
     if stage == "predict":
         shard = extra[extra.index("--shard") + 1] if "--shard" in extra else "0"
         nsh = extra[extra.index("--n-shards") + 1] if "--n-shards" in extra else "1"
         log_dir = f"{REPO}/data/hail_swath/pred_log"
         os.makedirs(log_dir, exist_ok=True)
-        rc = run(f"python scripts/hail_swath_predict.py --mode events --seeds {sd} --zones-root {DATA_ROOT} "
-                 f"--out {pred}/shard{shard} --shard {shard} --n-shards {nsh}", cwd=REPO, check=False)
-        run(f"cp {pred}/shard{shard}/per_event.jsonl data/hail_swath/pred_log/per_event_{shard}.jsonl", cwd=REPO,
-            check=False)
-        commit_push([f"data/hail_swath/pred_log/per_event_{shard}.jsonl"], f"hail-swath: predict shard {shard}", remote)
+        rc = run(f"python scripts/hail_swath_predict.py --mode events --years {years_set} --seeds {sd} "
+                 f"--zones-root {DATA_ROOT} --out {pred_set}/shard{shard} --shard {shard} --n-shards {nsh}",
+                 cwd=REPO, check=False)
+        log = f"data/hail_swath/pred_log/per_event{sfx}_{shard}.jsonl"
+        run(f"cp {pred_set}/shard{shard}/per_event.jsonl {log}", cwd=REPO, check=False)
+        commit_push([log], f"hail-swath: predict {sset} shard {shard}", remote)
         if rc:
             sys.exit("predict зупинився з помилкою - запусти ту саму команду ще раз, готові смуги буде пропущено")
     if stage == "eval":
         import glob
-        tmp = "/content/pred_all"
+        tmp = f"/content/pred_all{sfx}"
         os.makedirs(tmp, exist_ok=True)
-        for f in glob.glob(f"{pred}/shard*/*.npz"):
+        for f in glob.glob(f"{pred_set}/shard*/*.npz"):
             dst = os.path.join(tmp, os.path.basename(f))
             if not os.path.exists(dst):
                 os.symlink(f, dst)
         run(f"python scripts/hail_swath_eval.py --events {tmp} --calib {pred}/calib.npz "
-            f"--out results/hail_swath/summary.json", cwd=REPO)
-        commit_push(["results/hail_swath/summary.json"], "hail-swath: evaluation summary", remote)
+            f"--out results/hail_swath/summary{sfx}.json", cwd=REPO)
+        commit_push([f"results/hail_swath/summary{sfx}.json"], f"hail-swath: evaluation summary {sset}", remote)
 
 
 if __name__ == "__main__":
