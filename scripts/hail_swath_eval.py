@@ -23,6 +23,8 @@
     за діб після граду, за кільцями відстані від межі смуги (−5 … +10 км);
   * ROC AUC смуга проти контролю для кожної події (без порогу), медіана за подіями;
   * СТІЙКІСТЬ до зсуву смуги: та сама чутливість для смуги, зсунутої на 2 км (середнє 4 напрямків);
+  * ЛОКАЛЬНЕ КАЛІБРУВАННЯ (режим local): поріг події - конформний квантиль на полях 5–10 км від смуги
+    (чорні квадрати шахового поділу ~2,4 км); хибні тривоги всіх режимів перевіряються на білих квадратах;
   * ТОЧКА ПРОТИ СМУГИ: схема ESWD (вікно 7,7 км навколо звіту SPC проти 8 вікон на відстані
     --point-off-km, типово 9 км - стільки вміщує сітка події з кільцем 8 км; у монографії було 18 км)
     і схема смуги на тих самих подіях. Вікно, що не вміщується в сітку, пропускається.
@@ -48,13 +50,15 @@ import numpy as np
 warnings.filterwarnings("ignore", category=RuntimeWarning)
 
 sys.path.insert(0, str(Path(__file__).parent))
-from mondrian import Thresholds, group_keys
+from mondrian import Thresholds, conformal_quantile, group_keys
 
 DETS = ("ndvi", "ndre", "ms", "dndvi")
 AGE_BINS = (0, 10, 20, 10_000)   # 0–10, 11–20, >20 діб
 MESH_BINS = ((25, 40), (40, 60), (60, 1e9))
 RINGS = ((-1e9, -2), (-2, 0), (0, 2), (2, 5), (5, 10))
 PX_KM = 0.02
+LOCAL_BLOCK_KM = 2.4   # квадрат шахового поділу полів довкола смуги
+LOCAL_MIN_N = 200      # мінімум калібрувальних пікселів для порогу події
 
 
 def age_bin(age):
@@ -106,7 +110,22 @@ def per_event(ev, th, det, mode, buffer_km, shift_px=None, point_off_km=9.0, lig
     s = np.where(np.isfinite(s), s, -np.inf)
     px_km = float(ev.get("px_km", PX_KM))
     uk, kinv = _event_keys(ev, s.shape)
-    alarm = (s > th[det].threshold(uk, mode)[kinv]) & valid
+    # поля довкола смуги (5–10 км, без MESH ≥ 25 мм за ±3 доби), поділені шахово на квадрати ~2,4 км:
+    # чорні - калібрування порогу події (режим local), білі - перевірка хибних тривог для всіх режимів
+    d0 = ev["dist_km"]
+    far = valid & (d0 >= 5) & (d0 < 10) & (ev["mesh_window_max"] < 25)
+    bpx = max(1, int(round(LOCAL_BLOCK_KM / px_km)))
+    rr, cc = np.indices(s.shape)
+    black = ((rr // bpx + cc // bpx) % 2) == 0
+    far_cal, far_val = far & black, far & ~black
+    if mode == "local":
+        q = conformal_quantile(s[far_cal], th[det].alpha) if far_cal.sum() >= LOCAL_MIN_N else np.nan
+        alarm = (s > q) & valid if np.isfinite(q) else np.zeros(s.shape, bool)
+        if not np.isfinite(q):
+            valid = np.zeros(s.shape, bool)  # подія без достатнього калібрування не оцінюється
+            far_val = valid
+    else:
+        alarm = (s > th[det].threshold(uk, mode)[kinv]) & valid
     dist, mesh = ev["dist_km"], ev["mesh"]
     if shift_px:  # зсув смуги (dy, dx) у пікселях без загортання країв: звільнене місце - «далеко від смуги»
         dy, dx = shift_px
@@ -115,7 +134,8 @@ def per_event(ev, th, det, mode, buffer_km, shift_px=None, point_off_km=9.0, lig
     sw = valid & (dist < 0)
     out = {"control": float(alarm[ctrl].mean()) if ctrl.sum() >= 100 else np.nan,
            "swath": float(alarm[sw].mean()) if sw.sum() >= 100 else np.nan,
-           "n_swath": int(sw.sum()), "n_control": int(ctrl.sum())}
+           "n_swath": int(sw.sum()), "n_control": int(ctrl.sum()),
+           "far_val": float(alarm[far_val].mean()) if far_val.sum() >= 100 else np.nan}
     if light:  # для зсунутої смуги потрібна лише частка тривог у смузі
         return out
     for lo, hi in MESH_BINS:
@@ -156,6 +176,9 @@ def per_event(ev, th, det, mode, buffer_km, shift_px=None, point_off_km=9.0, lig
     n_al = np.bincount(kinv[ctrl], weights=alarm[ctrl], minlength=len(uk))
     n_all = np.bincount(kinv[ctrl], minlength=len(uk))
     out["keys_control"] = {str(uk[i]): [int(n_al[i]), int(n_all[i])] for i in np.nonzero(n_all)[0]}
+    n_al = np.bincount(kinv[far_val], weights=alarm[far_val], minlength=len(uk))
+    n_all = np.bincount(kinv[far_val], minlength=len(uk))
+    out["keys_far"] = {str(uk[i]): [int(n_al[i]), int(n_all[i])] for i in np.nonzero(n_all)[0]}
     return out
 
 
@@ -202,7 +225,7 @@ def evaluate(events, calib, alphas=(0.1, 0.05), buffer_km=3.0, B=1000, point_off
                 th[d] = Thresholds(alpha=alpha).fit(sc[ok], ckeys_all[ok])
             th_seed.append(th)
         for det in DETS:
-            for mode in ("marginal", "mondrian"):
+            for mode in ("marginal", "mondrian", "local"):
                 per_seed, shifted_seed = [], []
                 for k in range(n_seeds):
                     evs = [_seed_view(ev, k) for ev in events]
@@ -215,7 +238,7 @@ def evaluate(events, calib, alphas=(0.1, 0.05), buffer_km=3.0, B=1000, point_off
                                                      for sh in ((int(round(2 / p)), 0), (-int(round(2 / p)), 0),
                                                                 (0, int(round(2 / p))), (0, -int(round(2 / p))))])
                                          for e, p in zip(evs, px)])
-                keys_metric = [k for k in per_seed[0][0] if k != "keys_control"]
+                keys_metric = [k for k in per_seed[0][0] if k not in ("keys_control", "keys_far")]
                 rows = [{m: np.nanmean([per_seed[k][i][m] for k in range(n_seeds)]) for m in keys_metric}
                         for i in range(len(events))]
                 agg = {m: boot_ci([r[m] for r in rows], B) for m in keys_metric}
@@ -234,10 +257,17 @@ def evaluate(events, calib, alphas=(0.1, 0.05), buffer_km=3.0, B=1000, point_off
                         for g, (n_al, n) in r["keys_control"].items():
                             t = tot.setdefault(g, [0, 0]); t[0] += n_al; t[1] += n
                 agg["control_by_group"] = {g: {"alarm_rate": a / n if n else np.nan, "n": n} for g, (a, n) in tot.items()}
+                tot = {}
+                for k in range(n_seeds):
+                    for r in per_seed[k]:
+                        for g, (n_al, n) in r["keys_far"].items():
+                            t = tot.setdefault(g, [0, 0]); t[0] += n_al; t[1] += n
+                agg["far_val_by_group"] = {g: {"alarm_rate": a / n if n else np.nan, "n": n} for g, (a, n) in tot.items()}
                 agg["thresholds_seed0"] = th_seed[0][det].table()
                 res[f"alpha{alpha}/{det}/{mode}"] = agg
                 print(f"[{time.time() - t0:7.0f} с] α={alpha} {det:5s} {mode:9s} контроль "
-                      f"{agg['control'][0]:.3f}  смуга {agg['swath'][0]:.3f}  AUC {agg['auc'][0]:.3f}", flush=True)
+                      f"{agg['control'][0]:.3f}  поля 5–10 км (перевірка) {agg['far_val'][0]:.3f}  смуга {agg['swath'][0]:.3f}  "
+                      f"AUC {agg['auc'][0]:.3f}", flush=True)
     return res
 
 
@@ -291,8 +321,24 @@ def selftest():
     assert max(gma) - min(gma) > 0.1, gma
     assert mo["mesh_25"][0] < mo["mesh_40"][0] < mo["mesh_60"][0], (mo["mesh_25"], mo["mesh_40"], mo["mesh_60"])
     assert mo["auc"][0] > 0.6
+    # локальне калібрування: шум подій удвічі більший, ніж у калібрувальній зоні (зсув району/року).
+    # Спільний і груповий пороги дають забагато тривог, поріг з полів довкола смуги - близько α.
+    def scene_far(age, s1, scale):
+        e = scene(age, s1)
+        n = e["score_ndvi"].shape[0]
+        for d in DETS:
+            e[f"score_{d}"] = e[f"score_{d}"] * scale
+        yy = np.mgrid[0:n, 0:n][0]
+        e["dist_km"] = (np.abs(yy - n / 2) - 15) * 0.08
+        e["px_km"] = 0.08
+        return e
+    evf = [scene_far(a, s, 2.0) for a in (5, 15, 30) for s in (0, 1) for _ in range(2)]
+    rf = evaluate(evf, calib, alphas=(0.1,), buffer_km=0.5, B=50, use_month=False)
+    loc, mon = rf["alpha0.1/ndvi/local"]["far_val"][0], rf["alpha0.1/ndvi/mondrian"]["far_val"][0]
+    assert abs(loc - 0.1) < 0.03 and mon > 0.2, (loc, mon)
     print("selftest ok: control by group (Mondrian)", np.round(gm, 3), "| (marginal)", np.round(gma, 3),
-          "| swath by MESH", [round(mo[f"mesh_{b}"][0], 3) for b in (25, 40, 60)], "| AUC", round(mo["auc"][0], 3))
+          "| swath by MESH", [round(mo[f"mesh_{b}"][0], 3) for b in (25, 40, 60)], "| AUC", round(mo["auc"][0], 3),
+          f"| shifted region: far-field alarms local {loc:.3f}, Mondrian {mon:.3f}")
 
 
 def main():
