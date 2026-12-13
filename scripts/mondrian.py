@@ -27,8 +27,13 @@ def conformal_quantile(scores, alpha):
 
 def group_keys(*columns):
     """Рядки-ключі груп з кількох цілочисельних ознак: (2, 1) -> '2|1'."""
-    cols = [np.asarray(c).astype(int) for c in columns]
-    return np.array(["|".join(map(str, t)) for t in zip(*cols)]) if cols else np.array([])
+    cols = [np.asarray(c).astype(int).ravel() for c in columns]
+    if not cols:
+        return np.array([])
+    # рядки будуються лише для унікальних комбінацій, далі - індексація (швидко на мільйонах пікселів)
+    uniq, inv = np.unique(np.stack(cols, axis=1), axis=0, return_inverse=True)
+    names = np.array(["|".join(map(str, t)) for t in uniq])
+    return names[np.asarray(inv).ravel()]
 
 
 class Thresholds:
