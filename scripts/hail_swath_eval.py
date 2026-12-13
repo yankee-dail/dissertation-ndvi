@@ -38,6 +38,7 @@
 import argparse
 import json
 import sys
+import time
 from pathlib import Path
 
 import warnings
@@ -90,13 +91,22 @@ def _shift(a, dy, dx, fill):
     return out
 
 
-def per_event(ev, th, det, mode, buffer_km, shift_px=None, point_off_km=9.0):
+def _event_keys(ev, shape):
+    """Групи пікселів події: унікальні ключі й індекс пікселя в них (рахується один раз на подію)."""
+    if "_uk" not in ev:
+        keys = keys_for(ev["ref_age_days"], ev["s1"], shape, ev.get("month"))
+        uk, inv = np.unique(keys, return_inverse=True)
+        ev["_uk"], ev["_kinv"] = uk, np.asarray(inv).reshape(shape)
+    return ev["_uk"], ev["_kinv"]
+
+
+def per_event(ev, th, det, mode, buffer_km, shift_px=None, point_off_km=9.0, light=False):
     s = np.asarray(ev[f"score_{det}"], np.float32)
     valid = ev["valid"].astype(bool) & np.isfinite(s)
     s = np.where(np.isfinite(s), s, -np.inf)
     px_km = float(ev.get("px_km", PX_KM))
-    keys = keys_for(ev["ref_age_days"], ev["s1"], s.shape, ev.get("month"))
-    alarm = th[det].alarm(s, keys, mode) & valid
+    uk, kinv = _event_keys(ev, s.shape)
+    alarm = (s > th[det].threshold(uk, mode)[kinv]) & valid
     dist, mesh = ev["dist_km"], ev["mesh"]
     if shift_px:  # зсув смуги (dy, dx) у пікселях без загортання країв: звільнене місце - «далеко від смуги»
         dy, dx = shift_px
@@ -106,6 +116,8 @@ def per_event(ev, th, det, mode, buffer_km, shift_px=None, point_off_km=9.0):
     out = {"control": float(alarm[ctrl].mean()) if ctrl.sum() >= 100 else np.nan,
            "swath": float(alarm[sw].mean()) if sw.sum() >= 100 else np.nan,
            "n_swath": int(sw.sum()), "n_control": int(ctrl.sum())}
+    if light:  # для зсунутої смуги потрібна лише частка тривог у смузі
+        return out
     for lo, hi in MESH_BINS:
         m = sw & (mesh >= lo) & (mesh < hi)
         out[f"mesh_{lo}"] = float(alarm[m].mean()) if m.sum() >= 50 else np.nan
@@ -135,8 +147,9 @@ def per_event(ev, th, det, mode, buffer_km, shift_px=None, point_off_km=9.0):
         if np.isfinite(e) and len(cs) >= 4:
             pts.append(e - float(np.mean(cs)))
     out["point_minus_control"] = float(np.mean(pts)) if pts else np.nan
-    out["keys_control"] = {k: [int(alarm[ctrl & (keys == k)].sum()), int((ctrl & (keys == k)).sum())]
-                           for k in np.unique(keys[ctrl])}
+    n_al = np.bincount(kinv[ctrl], weights=alarm[ctrl], minlength=len(uk))
+    n_all = np.bincount(kinv[ctrl], minlength=len(uk))
+    out["keys_control"] = {str(uk[i]): [int(n_al[i]), int(n_all[i])] for i in np.nonzero(n_all)[0]}
     return out
 
 
@@ -162,7 +175,16 @@ def evaluate(events, calib, alphas=(0.1, 0.05), buffer_km=3.0, B=1000, point_off
     c0 = np.asarray(calib["score_ndvi"])
     n_seeds = c0.shape[0] if c0.ndim == 2 else 1
     month = calib.get("month") if use_month else None
+    if not use_month:
+        for e in events:
+            e.pop("month", None)
+    for e in events:  # ключі груп один раз на подію; _seed_view копіює їх разом з подією
+        a = np.asarray(e["score_ndvi"])
+        _event_keys(e, a.shape[-2:])
+    ckeys_all = keys_for(np.asarray(calib["ref_age_days"]), np.asarray(calib["s1"]),
+                         month=None if month is None else np.asarray(month))
     res = {"n_events": len(events), "n_seeds": n_seeds}
+    t0 = time.time()
     for alpha in alphas:
         th_seed = []
         for k in range(n_seeds):
@@ -171,23 +193,19 @@ def evaluate(events, calib, alphas=(0.1, 0.05), buffer_km=3.0, B=1000, point_off
                 sc = np.asarray(calib[f"score_{d}"], np.float32)
                 sc = sc[k] if sc.ndim == 2 else sc
                 ok = np.isfinite(sc)
-                keys = keys_for(np.asarray(calib["ref_age_days"])[ok], np.asarray(calib["s1"])[ok],
-                                month=None if month is None else np.asarray(month)[ok])
-                th[d] = Thresholds(alpha=alpha).fit(sc[ok], keys)
+                th[d] = Thresholds(alpha=alpha).fit(sc[ok], ckeys_all[ok])
             th_seed.append(th)
         for det in DETS:
             for mode in ("marginal", "mondrian"):
                 per_seed, shifted_seed = [], []
                 for k in range(n_seeds):
                     evs = [_seed_view(ev, k) for ev in events]
-                    if not use_month:
-                        for e in evs:
-                            e.pop("month", None)
                     per_seed.append([per_event(e, th_seed[k], det, mode, buffer_km, point_off_km=point_off_km)
                                      for e in evs])
                     px = [float(e.get("px_km", PX_KM)) for e in evs]
                     shifted_seed.append([np.nanmean([per_event(e, th_seed[k], det, mode, buffer_km,
-                                                               shift_px=sh, point_off_km=point_off_km)["swath"]
+                                                               shift_px=sh, point_off_km=point_off_km,
+                                                               light=True)["swath"]
                                                      for sh in ((int(round(2 / p)), 0), (-int(round(2 / p)), 0),
                                                                 (0, int(round(2 / p))), (0, -int(round(2 / p))))])
                                          for e, p in zip(evs, px)])
@@ -206,11 +224,19 @@ def evaluate(events, calib, alphas=(0.1, 0.05), buffer_km=3.0, B=1000, point_off
                 agg["control_by_group"] = {g: {"alarm_rate": a / n if n else np.nan, "n": n} for g, (a, n) in tot.items()}
                 agg["thresholds_seed0"] = th_seed[0][det].table()
                 res[f"alpha{alpha}/{det}/{mode}"] = agg
+                print(f"[{time.time() - t0:7.0f} с] α={alpha} {det:5s} {mode:9s} контроль "
+                      f"{agg['control'][0]:.3f}  смуга {agg['swath'][0]:.3f}  AUC {agg['auc'][0]:.3f}", flush=True)
     return res
 
 
 def load_events(folder):
-    return [dict(np.load(p, allow_pickle=True)) for p in sorted(Path(folder).glob("*.npz"))]
+    paths = sorted(Path(folder).glob("*.npz"))
+    out = []
+    for i, p in enumerate(paths):
+        out.append(dict(np.load(p, allow_pickle=True)))
+        if (i + 1) % 100 == 0 or i + 1 == len(paths):
+            print(f"прочитано подій: {i + 1}/{len(paths)}", flush=True)
+    return out
 
 
 def selftest():
