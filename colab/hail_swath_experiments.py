@@ -221,10 +221,27 @@ def main():
         import glob
         tmp = f"/content/pred_all{sfx}"
         os.makedirs(tmp, exist_ok=True)
-        for f in glob.glob(f"{pred_set}/shard*/*.npz"):
+        # копія на локальний диск Colab: довге читання з Google Drive обривається (Transport endpoint is not connected)
+        import shutil, time as _t
+        files = sorted(glob.glob(f"{pred_set}/shard*/*.npz"))
+        print(f"копіюю {len(files)} файлів подій з Drive на локальний диск", flush=True)
+        for i, f in enumerate(files):
             dst = os.path.join(tmp, os.path.basename(f))
-            if not os.path.exists(dst):
-                os.symlink(f, dst)
+            if os.path.islink(dst):
+                os.remove(dst)
+            if os.path.exists(dst) and os.path.getsize(dst) == os.path.getsize(f):
+                continue
+            for attempt in range(4):
+                try:
+                    shutil.copyfile(f, dst + ".part"); os.replace(dst + ".part", dst)
+                    break
+                except OSError as e:
+                    print(f"   {os.path.basename(f)}: {e}; повтор через 20 с", flush=True)
+                    _t.sleep(20)
+            else:
+                sys.exit("Drive не відповідає: перезапусти клітинку drive.mount(..., force_remount=True) і eval ще раз")
+            if (i + 1) % 100 == 0:
+                print(f"   скопійовано {i + 1}/{len(files)}", flush=True)
         run(f"python scripts/hail_swath_eval.py --events {tmp} --calib {pred}/calib.npz "
             f"--out results/hail_swath/summary{sfx}.json", cwd=REPO)
         commit_push([f"results/hail_swath/summary{sfx}.json"], f"hail-swath: evaluation summary {sset}", remote)
