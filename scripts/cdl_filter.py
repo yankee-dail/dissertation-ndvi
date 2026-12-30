@@ -60,6 +60,16 @@ def get_national(year, workdir):
     tifs = sorted(wd.glob(f"{year}_*cdls*/*.tif")) + sorted(wd.glob(f"{year}_*cdls*.tif"))
     if tifs:
         return tifs[0]
+    for zp in sorted(wd.glob(f"{year}_*cdls*.zip")):   # архів, покладений вручну (завантажений у браузері)
+        try:
+            with zipfile.ZipFile(zp) as zz:
+                members = [m for m in zz.namelist() if m.lower().endswith((".tif", ".tif.ovr", ".tfw", ".aux.xml"))]
+                zz.extractall(wd / zp.stem, members)
+        except zipfile.BadZipFile:
+            continue   # недокачаний архів: далі - звичайне завантаження з продовженням
+        tifs = sorted((wd / zp.stem).rglob("*.tif"))
+        if tifs:
+            return tifs[0]
     for name in (f"{year}_30m_cdls.zip", f"{year}_10m_cdls.zip"):
         z = wd / name
         url, total = None, 0

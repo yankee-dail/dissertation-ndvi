@@ -190,7 +190,9 @@ def main():
     if stage == "pseudo":
         # псевдосмуги 2024–2025: реальні смуги, перенесені на 60–120 км туди, де граду не було (кеш MRMS - на Drive)
         cache = os.path.join(os.path.dirname(DATA_ROOT), "mrms_cache")
-        rc = run(f"python scripts/pseudo_swaths.py --years 2024 2025 --out data/hail_swath/pseudo --mrms-cache {cache}",
+        cdl_dir = os.path.join(os.path.dirname(DATA_ROOT), "cdl_national")   # на Drive: завантажується один раз
+        rc = run(f"python scripts/pseudo_swaths.py --years 2024 2025 --out data/hail_swath/pseudo --mrms-cache {cache} "
+                 f"--cdl-dir {cdl_dir}",
                  cwd=REPO, check=False)
         commit_push(["data/hail_swath/pseudo"], "hail-swath: pseudo-swaths in hail-free areas", remote)
         if rc:
@@ -225,7 +227,8 @@ def main():
         log_dir = f"{REPO}/data/hail_swath/pred_log"
         os.makedirs(log_dir, exist_ok=True)
         rc = run(f"python scripts/hail_swath_predict.py --mode events --years {years_set} --seeds {sd} --catalog {catalog} "
-                 f"--zones-root {DATA_ROOT} --out {pred_set}/shard{shard} --shard {shard} --n-shards {nsh}",
+                 f"--zones-root {DATA_ROOT} --out {pred_set}/shard{shard} --shard {shard} --n-shards {nsh} "
+                 f"--cdl-dir {os.path.join(os.path.dirname(DATA_ROOT), 'cdl_national')}",
                  cwd=REPO, check=False)
         log = f"data/hail_swath/pred_log/per_event{sfx}_{shard}.jsonl"
         run(f"cp {pred_set}/shard{shard}/per_event.jsonl {log}", cwd=REPO, check=False)
