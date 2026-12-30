@@ -45,7 +45,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 PATCH_M, RES = 2560, 20
 PX = PATCH_M // RES
-DETS = ("ndvi", "ndre", "ms", "dndvi")
+DETS = ("ndvi", "ndre", "ms", "dndvi", "dndre")   # dndre - різниця NDRE опорного знімка й цілі, без моделі
 PC_STAC = "https://planetarycomputer.microsoft.com/api/stac/v1/search"
 
 
@@ -166,7 +166,7 @@ def s1_available(bbox_ll, d0, d1, cache):
 def model_scores(models, ds, i):
     """Повертає {det: (n_seeds, H, W)}, valid (H, W), дати цілі й опорного знімка (ordinal-дні)."""
     from validation_extras import predict
-    from anomaly_detection import scores, nd, VEG_NDVI, B8, B4
+    from anomaly_detection import scores, nd, VEG_NDVI, B8, B4, B8A, B5
     from eval_protocol import CLEAN_PIXEL_THRESH
     out = {d: [] for d in DETS}
     valid = None
@@ -174,6 +174,7 @@ def model_scores(models, ds, i):
         y_ref, t, tc, mu, _, sigma = predict(s2, un, ds, ds, i, "cpu")
         sc = scores(t, mu, sigma)
         sc["dndvi"] = nd(y_ref, B8, B4) - nd(t, B8, B4)
+        sc["dndre"] = nd(y_ref, B8A, B5) - nd(t, B8A, B5)
         v = (tc < CLEAN_PIXEL_THRESH) & (nd(y_ref, B8, B4) > VEG_NDVI)
         valid = v if valid is None else valid & v
         for d in DETS:

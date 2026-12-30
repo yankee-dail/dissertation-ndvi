@@ -88,8 +88,9 @@ def checkout(remote):
 
 
 def main():
-    if len(sys.argv) < 2 or sys.argv[1] not in ("check", "catalog", "cdl", "fetch_train", "train", "calib", "predict", "eval"):
-        sys.exit("Етап: check, catalog, cdl, fetch_train, train, calib, predict або eval")
+    STAGES = ("check", "catalog", "cdl", "fetch_train", "train", "calib", "predict", "eval", "pseudo", "sens")
+    if len(sys.argv) < 2 or sys.argv[1] not in STAGES:
+        sys.exit("Етап: " + ", ".join(STAGES))
     stage, extra = sys.argv[1], sys.argv[2:]
     token = (os.environ.get("GITHUB_TOKEN") or "").strip()
     if not token:
@@ -97,7 +98,8 @@ def main():
     remote = f"https://x-access-token:{token}@github.com/yankee-dail/dissertation-ndvi.git"
     checkout(remote)
     for f in ("scripts/check_sources.py", "scripts/mrms_swaths.py", "scripts/mondrian.py", "scripts/cdl_filter.py",
-              "scripts/us_zones.py", "scripts/hail_swath_predict.py", "scripts/hail_swath_eval.py"):
+              "scripts/us_zones.py", "scripts/hail_swath_predict.py", "scripts/hail_swath_eval.py",
+              "scripts/pseudo_swaths.py"):
         if not os.path.exists(f"{REPO}/{f}"):
             sys.exit(f"{f} немає в гілці {BASE} - спершу закоміть і запуш його з Mac")
     run(PIP)
@@ -185,7 +187,16 @@ def main():
                     f"--select-roi {va} --test-roi {te} --seed {sd} --out {un} 2>&1 | tee {un}.log'", cwd=REPO)
             commit_push([s2, f"{s2}.log", un, f"{un}.log"], f"hail-swath: US causal models seed {sd}", remote)
 
-    if stage in ("calib", "predict", "eval"):
+    if stage == "pseudo":
+        # псевдосмуги 2024–2025: реальні смуги, перенесені на 60–120 км туди, де граду не було (кеш MRMS - на Drive)
+        cache = os.path.join(os.path.dirname(DATA_ROOT), "mrms_cache")
+        rc = run(f"python scripts/pseudo_swaths.py --years 2024 2025 --out data/hail_swath/pseudo --mrms-cache {cache}",
+                 cwd=REPO, check=False)
+        commit_push(["data/hail_swath/pseudo"], "hail-swath: pseudo-swaths in hail-free areas", remote)
+        if rc:
+            sys.exit("pseudo зупинився з помилкою - запусти ту саму команду ще раз, готові псевдосмуги буде пропущено")
+
+    if stage in ("calib", "predict", "eval", "sens"):
         pred = os.path.join(os.path.dirname(DATA_ROOT), "pred")
         os.makedirs(pred, exist_ok=True)
         seeds = [sd for sd in "01234" if os.path.exists(f"{REPO}/results/hail_swath/models/unc_causal_seed{sd}/model.pt")]
@@ -193,23 +204,27 @@ def main():
             sys.exit("немає навчених моделей - спершу етап train")
         sd = " ".join(seeds)
         run("python scripts/hail_swath_predict.py --selftest", cwd=REPO)
-    if stage == "calib":
-        run(f"python scripts/hail_swath_predict.py --mode calib --seeds {sd} --zones-root {DATA_ROOT} --out {pred}",
-            cwd=REPO)
-    # --set main: тест 2024–2025 (основний); --set ext: смуги 2021–2023 (розширений набір для доза–відповідь,
-    # окремо від основного: 2021–2022 - роки навчання, 2023 - рік калібрування, зони без граду ≥ 5 км від смуг)
+    # --set main: тест 2024–2025 (перший запуск); ext: смуги 2021–2023 (розширений набір, 2021–2022 - роки навчання,
+    # 2023 - рік калібрування); main2: 2024–2025 наново, з оцінкою dndre; pseudo: псевдосмуги 2024–2025 без граду
     sset = extra[extra.index("--set") + 1] if "--set" in extra else "main"
-    if sset not in ("main", "ext"):
-        sys.exit("--set main або --set ext")
-    pred_set = pred if sset == "main" else f"{pred}_ext"
-    years_set = "2024 2025" if sset == "main" else "2021 2022 2023"
-    sfx = "" if sset == "main" else "_ext"
+    SETS = {"main": ("", "2024 2025", "data/hail_swath"), "ext": ("_ext", "2021 2022 2023", "data/hail_swath"),
+            "main2": ("_v2", "2024 2025", "data/hail_swath"), "pseudo": ("_pseudo", "2024 2025", "data/hail_swath/pseudo")}
+    if sset not in SETS:
+        sys.exit("--set " + " | ".join(SETS))
+    sfx, years_set, catalog = SETS[sset]
+    pred_set = pred + sfx
+    calib_npz = f"{pred}_v2/calib.npz" if os.path.exists(f"{pred}_v2/calib.npz") else f"{pred}/calib.npz"
+    if stage == "calib":
+        out_c = f"{pred}_v2" if sset in ("main2", "pseudo") else pred
+        os.makedirs(out_c, exist_ok=True)
+        run(f"python scripts/hail_swath_predict.py --mode calib --seeds {sd} --zones-root {DATA_ROOT} --out {out_c}",
+            cwd=REPO)
     if stage == "predict":
         shard = extra[extra.index("--shard") + 1] if "--shard" in extra else "0"
         nsh = extra[extra.index("--n-shards") + 1] if "--n-shards" in extra else "1"
         log_dir = f"{REPO}/data/hail_swath/pred_log"
         os.makedirs(log_dir, exist_ok=True)
-        rc = run(f"python scripts/hail_swath_predict.py --mode events --years {years_set} --seeds {sd} "
+        rc = run(f"python scripts/hail_swath_predict.py --mode events --years {years_set} --seeds {sd} --catalog {catalog} "
                  f"--zones-root {DATA_ROOT} --out {pred_set}/shard{shard} --shard {shard} --n-shards {nsh}",
                  cwd=REPO, check=False)
         log = f"data/hail_swath/pred_log/per_event{sfx}_{shard}.jsonl"
@@ -217,7 +232,7 @@ def main():
         commit_push([log], f"hail-swath: predict {sset} shard {shard}", remote)
         if rc:
             sys.exit("predict зупинився з помилкою - запусти ту саму команду ще раз, готові смуги буде пропущено")
-    if stage == "eval":
+    if stage in ("eval", "sens"):
         import glob
         tmp = f"/content/pred_all{sfx}"
         os.makedirs(tmp, exist_ok=True)
@@ -242,9 +257,34 @@ def main():
                 sys.exit("Drive не відповідає: перезапусти клітинку drive.mount(..., force_remount=True) і eval ще раз")
             if (i + 1) % 100 == 0:
                 print(f"   скопійовано {i + 1}/{len(files)}", flush=True)
-        run(f"python scripts/hail_swath_eval.py --events {tmp} --calib {pred}/calib.npz "
-            f"--out results/hail_swath/summary{sfx}.json", cwd=REPO)
-        commit_push([f"results/hail_swath/summary{sfx}.json"], f"hail-swath: evaluation summary {sset}", remote)
+    if stage == "eval":
+        # додаткові параметри оцінювання - після «--», напр.: eval --set main2 --tag _cfar -- --modes cfar lcp
+        tag = extra[extra.index("--tag") + 1] if "--tag" in extra else ""
+        ev_args = " ".join(extra[extra.index("--") + 1:]) if "--" in extra else ""
+        outj = f"results/hail_swath/summary{sfx}{tag}.json"
+        run(f"python scripts/hail_swath_eval.py --events {tmp} --calib {calib_npz} --out {outj} {ev_args}", cwd=REPO)
+        commit_push([outj], f"hail-swath: evaluation summary {sset}{tag}", remote)
+    if stage == "sens":
+        # перевірки стійкості для рецензії: CFAR і локалізований конформний поріг; відстань між квадратами,
+        # дві половини кільця, інше кільце й розмір квадратів (лише α = 0,1, бутстреп 500)
+        base = "--alphas 0.1 --boot 500"
+        variants = [("_cfar_lcp", "--modes local cfar lcp --dets ndvi ndre dndvi dndre"),
+                    ("_gap04", "--modes local --dets ndvi dndvi --local-gap-km 0.4"),
+                    ("_gap08", "--modes local --dets ndvi dndvi --local-gap-km 0.8"),
+                    ("_halves", "--modes local --dets ndvi dndvi --local-split halves"),
+                    ("_ring3_6", "--modes local --dets ndvi dndvi --local-ring 3 6"),
+                    ("_ring5_8", "--modes local --dets ndvi dndvi --local-ring 5 8"),
+                    ("_block16", "--modes local --dets ndvi dndvi --local-block-km 1.6"),
+                    ("_block32", "--modes local --dets ndvi dndvi --local-block-km 3.2")]
+        only = extra[extra.index("--only") + 1].split(",") if "--only" in extra else None
+        for tag, args in variants:
+            if only and tag.strip("_") not in only:
+                continue
+            outj = f"results/hail_swath/summary{sfx}{tag}.json"
+            if os.path.exists(f"{REPO}/{outj}"):
+                print("готово раніше:", outj, flush=True); continue
+            run(f"python scripts/hail_swath_eval.py --events {tmp} --calib {calib_npz} --out {outj} {base} {args}", cwd=REPO)
+            commit_push([outj], f"hail-swath: sensitivity {sset}{tag}", remote)
 
 
 if __name__ == "__main__":

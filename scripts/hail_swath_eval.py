@@ -52,13 +52,78 @@ warnings.filterwarnings("ignore", category=RuntimeWarning)
 sys.path.insert(0, str(Path(__file__).parent))
 from mondrian import Thresholds, conformal_quantile, group_keys
 
-DETS = ("ndvi", "ndre", "ms", "dndvi")
+DETS = ("ndvi", "ndre", "ms", "dndvi", "dndre")   # оцінки, яких немає у файлах подій, пропускаються
+MODES = ("marginal", "mondrian", "local")          # також: cfar, lcp (--modes)
 AGE_BINS = (0, 10, 20, 10_000)   # 0–10, 11–20, >20 діб
 MESH_BINS = ((25, 40), (40, 60), (60, 1e9))
 RINGS = ((-1e9, -2), (-2, 0), (0, 2), (2, 5), (5, 10))
 PX_KM = 0.02
 LOCAL_BLOCK_KM = 2.4   # квадрат шахового поділу полів довкола смуги
 LOCAL_MIN_N = 200      # мінімум калібрувальних пікселів для порогу події
+LOCAL_RING = (5.0, 10.0)   # кільце полів довкола смуги, км від межі
+LOCAL_SPLIT = "checker"    # checker - шаховий поділ; halves - дві протилежні половини кільця
+LOCAL_GAP_KM = 0.0         # перевірочні пікселі не ближче за цю відстань до краю свого квадрата (до калібрувальних)
+LCP_H_KM = 5.0             # ширина ядра локалізованого конформного порогу (Guan 2023)
+
+
+def _far_split(ev, valid, px_km):
+    """Калібрувальні й перевірочні пікселі на полях довкола смуги."""
+    d0 = ev["dist_km"]
+    r1, r2 = LOCAL_RING
+    far = valid & (d0 >= r1) & (d0 < r2) & (ev["mesh_window_max"] < 25)
+    rr, cc = np.indices(valid.shape)
+    if LOCAL_SPLIT == "halves":
+        sw = d0 < 0
+        cy, cx = (rr[sw].mean(), cc[sw].mean()) if sw.any() else ((valid.shape[0] - 1) / 2, (valid.shape[1] - 1) / 2)
+        up = np.arctan2(rr - cy, cc - cx) >= 0
+        return far & up, far & ~up
+    bpx = max(1, int(round(LOCAL_BLOCK_KM / px_km)))
+    black = ((rr // bpx + cc // bpx) % 2) == 0
+    cal, val = far & black, far & ~black
+    if LOCAL_GAP_KM > 0:
+        g = int(round(LOCAL_GAP_KM / px_km))
+        pr, pc = rr % bpx, cc % bpx
+        val &= (pr >= g) & (pr < bpx - g) & (pc >= g) & (pc < bpx - g)
+    return cal, val
+
+
+def _block_threshold(ev, s, valid, cal, alpha, mode, px_km):
+    """Поріг на блоках 2,4 км: cfar - квантиль усіх чинних пікселів у кільці r1–r2 км довкола блоку
+    (як в радарному CFAR, без знання про смугу); lcp - зважений квантиль калібрувальних пікселів,
+    вага exp(-d²/2h²) від центру блоку, з вагою 1 для самої тестової точки (Guan 2023)."""
+    key = ("_thr", mode, alpha)
+    if key in ev:
+        return ev[key]
+    H, W = s.shape
+    bpx = max(1, int(round(LOCAL_BLOCK_KM / px_km)))
+    rr, cc = np.indices(s.shape)
+    if mode == "cfar":
+        ref = valid.copy(); ref[1::2, :] = False; ref[:, 1::2] = False   # кожен другий піксель
+    else:
+        ref = cal
+    ry, rx = rr[ref] * px_km, cc[ref] * px_km
+    rs = s[ref]
+    order = np.argsort(rs); ry, rx, rs = ry[order], rx[order], rs[order]
+    thr = np.full(s.shape, np.nan, np.float32)
+    r1, r2 = LOCAL_RING
+    for by in range(0, H, bpx):
+        for bx in range(0, W, bpx):
+            yc, xc = (by + min(bpx, H - by) / 2) * px_km, (bx + min(bpx, W - bx) / 2) * px_km
+            d = np.hypot(ry - yc, rx - xc)
+            if mode == "cfar":
+                sel = (d >= r1) & (d < r2)
+                q = conformal_quantile(rs[sel], alpha) if sel.sum() >= LOCAL_MIN_N else np.nan
+            else:
+                w = np.exp(-0.5 * (d / LCP_H_KM) ** 2)
+                if len(w) < LOCAL_MIN_N:
+                    q = np.nan
+                else:
+                    cw = np.cumsum(w) / (w.sum() + 1.0)
+                    j = np.searchsorted(cw, 1 - alpha)
+                    q = rs[j] if j < len(rs) else np.inf
+            thr[by:by + bpx, bx:bx + bpx] = q
+    ev[key] = thr
+    return thr
 
 
 def age_bin(age):
@@ -112,13 +177,13 @@ def per_event(ev, th, det, mode, buffer_km, shift_px=None, point_off_km=9.0, lig
     uk, kinv = _event_keys(ev, s.shape)
     # поля довкола смуги (5–10 км, без MESH ≥ 25 мм за ±3 доби), поділені шахово на квадрати ~2,4 км:
     # чорні - калібрування порогу події (режим local), білі - перевірка хибних тривог для всіх режимів
-    d0 = ev["dist_km"]
-    far = valid & (d0 >= 5) & (d0 < 10) & (ev["mesh_window_max"] < 25)
-    bpx = max(1, int(round(LOCAL_BLOCK_KM / px_km)))
-    rr, cc = np.indices(s.shape)
-    black = ((rr // bpx + cc // bpx) % 2) == 0
-    far_cal, far_val = far & black, far & ~black
-    if mode == "local":
+    far_cal, far_val = _far_split(ev, valid, px_km)
+    if mode in ("cfar", "lcp"):
+        thr = _block_threshold(ev, s, valid, far_cal, th[det].alpha, mode, px_km)
+        valid = valid & np.isfinite(thr)
+        alarm = (s > np.where(np.isfinite(thr), thr, np.inf)) & valid
+        far_val = far_val & valid
+    elif mode == "local":
         q = conformal_quantile(s[far_cal], th[det].alpha) if far_cal.sum() >= LOCAL_MIN_N else np.nan
         alarm = (s > q) & valid if np.isfinite(q) else np.zeros(s.shape, bool)
         if not np.isfinite(q):
@@ -191,9 +256,23 @@ def boot_ci(x, B=1000, seed=0):
     return [float(x.mean()), float(np.percentile(m, 2.5)), float(np.percentile(m, 97.5)), len(x)]
 
 
+def boot_ci_days(x, days, B=1000, seed=0):
+    """Бутстреп за конвективними добами: смуги однієї доби разом (спільна погода й знімки)."""
+    x = np.asarray(x, float); days = np.asarray(days); ok = np.isfinite(x)
+    x, days = x[ok], days[ok]
+    if len(x) < 3:
+        return [np.nan, np.nan, np.nan, len(x), 0]
+    u, inv = np.unique(days, return_inverse=True)
+    sums, cnt = np.bincount(inv, weights=x), np.bincount(inv)
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, len(u), (B, len(u)))
+    m = sums[idx].sum(1) / cnt[idx].sum(1)
+    return [float(x.mean()), float(np.percentile(m, 2.5)), float(np.percentile(m, 97.5)), len(x), len(u)]
+
+
 def _seed_view(ev, k):
     v = dict(ev)
-    for d in DETS:
+    for d in [d for d in DETS if f"score_{d}" in ev]:
         a = np.asarray(ev[f"score_{d}"], np.float32)
         v[f"score_{d}"] = a[k] if a.ndim == 3 else a
     return v
@@ -219,13 +298,17 @@ def evaluate(events, calib, alphas=(0.1, 0.05), buffer_km=3.0, B=1000, point_off
         for k in range(n_seeds):
             th = {}
             for d in DETS:
+                if f"score_{d}" not in calib:   # оцінка без калібрувального набору: лише пороги з полів довкола
+                    th[d] = Thresholds(alpha=alpha); continue
                 sc = np.asarray(calib[f"score_{d}"], np.float32)
                 sc = sc[k] if sc.ndim == 2 else sc
                 ok = np.isfinite(sc)
                 th[d] = Thresholds(alpha=alpha).fit(sc[ok], ckeys_all[ok])
             th_seed.append(th)
-        for det in DETS:
-            for mode in ("marginal", "mondrian", "local"):
+        for det in [d for d in DETS if f"score_{d}" in events[0]]:
+            for mode in MODES:
+                if mode in ("marginal", "mondrian") and f"score_{det}" not in calib:
+                    continue
                 per_seed, shifted_seed = [], []
                 for k in range(n_seeds):
                     evs = [_seed_view(ev, k) for ev in events]
@@ -248,6 +331,15 @@ def evaluate(events, calib, alphas=(0.1, 0.05), buffer_km=3.0, B=1000, point_off
                                              **{m: (None if not np.isfinite(r[m]) else round(float(r[m]), 5))
                                                 for m in keys_metric})
                                         for i, (e, r) in enumerate(zip(events, rows))]
+                days = [str(e.get("_id", i))[:8] for i, e in enumerate(events)]
+                for m in ("far_val", "swath", "swath_minus_far"):
+                    agg[f"{m}_by_day"] = boot_ci_days([r[m] for r in rows], days, B)
+                fv = np.array([r["far_val"] for r in rows], float); fv = fv[np.isfinite(fv)]
+                if len(fv):
+                    agg["far_val_per_storm"] = {"median": float(np.median(fv)), "p05": float(np.percentile(fv, 5)),
+                                                "p95": float(np.percentile(fv, 95)),
+                                                "within_half_alpha": float(np.mean(np.abs(fv - alpha) <= alpha / 2)),
+                                                "n": int(len(fv))}
                 agg["swath_shift2km"] = boot_ci(np.nanmean(np.array(shifted_seed, float), axis=0), B)
                 agg["by_seed_control"] = [float(np.nanmean([r["control"] for r in per_seed[k]])) for k in range(n_seeds)]
                 agg["by_seed_swath"] = [float(np.nanmean([r["swath"] for r in per_seed[k]])) for k in range(n_seeds)]
@@ -263,7 +355,7 @@ def evaluate(events, calib, alphas=(0.1, 0.05), buffer_km=3.0, B=1000, point_off
                         for g, (n_al, n) in r["keys_far"].items():
                             t = tot.setdefault(g, [0, 0]); t[0] += n_al; t[1] += n
                 agg["far_val_by_group"] = {g: {"alarm_rate": a / n if n else np.nan, "n": n} for g, (a, n) in tot.items()}
-                agg["thresholds_seed0"] = th_seed[0][det].table()
+                agg["thresholds_seed0"] = th_seed[0][det].table() if th_seed[0][det].q_all is not None else []
                 res[f"alpha{alpha}/{det}/{mode}"] = agg
                 print(f"[{time.time() - t0:7.0f} с] α={alpha} {det:5s} {mode:9s} контроль "
                       f"{agg['control'][0]:.3f}  поля 5–10 км (перевірка) {agg['far_val'][0]:.3f}  смуга {agg['swath'][0]:.3f}  "
@@ -336,12 +428,26 @@ def selftest():
     rf = evaluate(evf, calib, alphas=(0.1,), buffer_km=0.5, B=50, use_month=False)
     loc, mon = rf["alpha0.1/ndvi/local"]["far_val"][0], rf["alpha0.1/ndvi/mondrian"]["far_val"][0]
     assert abs(loc - 0.1) < 0.03 and mon > 0.2, (loc, mon)
+    # пороги на блоках (CFAR, локалізований конформний) і поділ кільця на половини
+    global MODES, LOCAL_SPLIT
+    old_modes, old_split = MODES, LOCAL_SPLIT
+    MODES = ("local", "cfar", "lcp")
+    rc = evaluate(evf[:6], calib, alphas=(0.1,), buffer_km=0.5, B=20, use_month=False)
+    LOCAL_SPLIT = "halves"
+    rh = evaluate(evf[:6], calib, alphas=(0.1,), buffer_km=0.5, B=20, use_month=False)
+    MODES, LOCAL_SPLIT = old_modes, old_split
+    fcf, flc, fh = (rc["alpha0.1/ndvi/cfar"]["far_val"][0], rc["alpha0.1/ndvi/lcp"]["far_val"][0],
+                    rh["alpha0.1/ndvi/local"]["far_val"][0])
+    # CFAR не знає про смугу: сильна смуга в його кільці завищує поріг (маскування), тож лише ≤ α
+    assert fcf < 0.14 and all(abs(x - 0.1) < 0.04 for x in (flc, fh)), (fcf, flc, fh)
+    print(f"selftest ok: CFAR {fcf:.3f}, LCP {flc:.3f}, halves {fh:.3f}")
     print("selftest ok: control by group (Mondrian)", np.round(gm, 3), "| (marginal)", np.round(gma, 3),
           "| swath by MESH", [round(mo[f"mesh_{b}"][0], 3) for b in (25, 40, 60)], "| AUC", round(mo["auc"][0], 3),
           f"| shifted region: far-field alarms local {loc:.3f}, Mondrian {mon:.3f}")
 
 
 def main():
+    global DETS, MODES, LOCAL_RING, LOCAL_BLOCK_KM, LOCAL_SPLIT, LOCAL_GAP_KM, LCP_H_KM
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--events")
     ap.add_argument("--calib")
@@ -352,9 +458,20 @@ def main():
     ap.add_argument("--boot", type=int, default=1000)
     ap.add_argument("--years", type=int, nargs="+", default=None,
                     help="лише події цих років (за першими 4 цифрами назви файлу події)")
+    ap.add_argument("--dets", nargs="+", default=None, help="лише ці оцінки")
+    ap.add_argument("--modes", nargs="+", default=list(MODES), help="marginal mondrian local cfar lcp")
+    ap.add_argument("--local-ring", type=float, nargs=2, default=list(LOCAL_RING))
+    ap.add_argument("--local-block-km", type=float, default=LOCAL_BLOCK_KM)
+    ap.add_argument("--local-split", choices=["checker", "halves"], default=LOCAL_SPLIT)
+    ap.add_argument("--local-gap-km", type=float, default=LOCAL_GAP_KM)
+    ap.add_argument("--lcp-h-km", type=float, default=LCP_H_KM)
     ap.add_argument("--out")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args()
+    DETS = tuple(a.dets) if a.dets else DETS
+    MODES = tuple(a.modes)
+    LOCAL_RING, LOCAL_BLOCK_KM, LOCAL_SPLIT = tuple(a.local_ring), a.local_block_km, a.local_split
+    LOCAL_GAP_KM, LCP_H_KM = a.local_gap_km, a.lcp_h_km
     if a.selftest:
         return selftest()
     evs = load_events(a.events)
@@ -364,6 +481,9 @@ def main():
     res = evaluate(evs, dict(np.load(a.calib)), a.alphas, a.buffer_km, a.boot,
                    a.point_off_km, not a.no_month)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
+    res["settings"] = {"modes": list(MODES), "dets": list(DETS), "local_ring": list(LOCAL_RING),
+                       "local_block_km": LOCAL_BLOCK_KM, "local_split": LOCAL_SPLIT, "local_gap_km": LOCAL_GAP_KM,
+                       "lcp_h_km": LCP_H_KM}
     json.dump(res, open(a.out, "w"), indent=1, default=float)
     print("збережено", a.out)
 
